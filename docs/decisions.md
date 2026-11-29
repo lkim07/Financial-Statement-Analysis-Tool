@@ -6,6 +6,86 @@ Only choices with real alternatives are recorded here.
 
 ---
 
+## 036 One company per question: routing and bridges refuse a mixed registry
+
+Date: 2026-11-28
+Status: accepted (extends 033)
+
+Context: After Lam's FY2025 10-K became ready, the registry held two FY2025 10-Ks. The router and
+bridge_source pick documents through a dict keyed by fiscal year, so the later one (lrcx) silently
+replaced AMAT's: AMAT questions without a year would have been answered from Lam's report. The
+company filter from decision 033 applied to vector search only, not to the documents the router and the
+bridge were given. Bridge statement chunks are fetched by id and bypass search filters.
+
+Decision: every question belongs to one company. The API takes `company_id`; the registry, router,
+bridge, decomposition and search filter all see only that company's documents. `route_docs` and
+`bridge_source` raise when given documents from more than one company. Evals and the CLI take
+`--company` (default amat); golden sets are evaluated per company.
+
+Consequences: the dict-overwrite trap now fails loudly instead of silently. Cross-company questions
+need their own design (Phase 10), not this path.
+
+---
+
+## 035 Reading a second company's statements
+
+Date: 2026-11-28
+Status: accepted (extends 022)
+
+Context: Lam Research's 10-K broke every AMAT assumption: the statement heading was replaced by the
+unit line, the header row was merged with the first data row, the cash flow header spans two rows with
+years inside dates, labels differ, cost of goods sold has three rows, "Gross margin" is dollars, tax is in
+parentheses, amounts are in thousands, and exhibits were not marked.
+
+Decision:
+- Find statements by heading first; otherwise by content (the page with the most distinct mapped items,
+  then following pages). Header rows: the first 3 rows may hold years (plain or in dates); merged
+  header/first-row cells are split on <br/> when the year count equals the value columns, else skipped.
+  Split table chunks inherit years from the previous chunk.
+- AMAT's keys are the common items; other labels are synonyms. "Total" rows win; components get their
+  own keys and a component check. One-line SG&A is `sg_a`. Percent values are never stored as amounts.
+- Tax sign is decided by arithmetic (pretax − tax = net income), not by label. Units come from
+  "(in thousands|millions)".
+- Two kinds of extraction problems: check errors (numbers wrong -> not stored) and coverage gaps
+  (required items missing -> stored, with a warning). Both surface as the document warning.
+- Exhibit start = first page starting with "Exhibit N" after the signatures page (matches the hand-set
+  values for both AMAT reports: 88, 89; Lam: 79).
+
+Consequences: Lam extracts with all checks passing for three years; AMAT facts unchanged (54/33/54/30).
+LLM label mapping is deferred until a third company needs it. The dashboard still assumes millions
+(fixed in 9-5).
+
+---
+
+## 034 Uploads: background processing, cover page detection, user corrections
+
+Date: 2026-11-27
+Status: accepted (extends 033)
+
+Context: Processing a 100-page PDF takes minutes, longer than HTTP timeouts. Users should not have to
+type metadata that the SEC cover page already states, but detection can be wrong.
+
+Decision:
+- `POST /companies/{id}/documents` validates (PDF magic bytes, 50 MB, 400 pages, Form 10-K only),
+  reads the cover page, and returns 202 at once. Same file in the same folder returns 200 and is not
+  processed again; another file for the same fiscal year is 409.
+- One background worker processes one document at a time: parsing -> chunking -> indexing ->
+  extracting -> ready | failed. Status, error and warning live in the database.
+- Every step replaces that document's output (parsed pages, Milvus chunks by doc_id, facts), so a
+  document can be processed again safely. On startup, unfinished documents are requeued. LlamaParse
+  responses are cached by sha256.
+- A failed number check leaves the document ready with a warning and stores no facts for it: Ask works,
+  the dashboard asks for review. A cover company name that does not match the folder is a warning.
+- Cover page values come from rules (form, "fiscal year ended", registrant name). Users can correct
+  them (`PATCH /documents/{id}`); each correction is stored in `feedback` with before/after values and
+  triggers reprocessing. `POST /feedback` takes reports about answers and numbers.
+
+Consequences: 
+- no Redis/Celery yet; the database row is the queue, so a separate worker (Phase 11, AWS) can take over without changing the states. One document at a time limits throughput, which is fine for a single-user demo.
+- Known gap: a restart during the LlamaParse call starts a new (paid) parse; the cache is written only after it returns. Fix later by storing the LlamaParse job id and resuming it.
+
+---
+
 ## 033 Registry in SQLite; company is a hard filter
 
 Date: 2026-11-27

@@ -66,14 +66,24 @@ def computed_view(computed: dict, deps: Deps) -> dict:
             "highlights": highlights}
 
 
-def ask(question: str, deps: Deps, k: int = 10, route: str = "cascade", decompose: bool = True) -> dict:
+def company_registry(deps: Deps, company: str) -> list[dict]:
+    """이 회사 폴더의 문서만. 라우터, 브리지, 검색 필터가 모두 이것만 본다 (decision 036)."""
+    docs = [d for d in deps.registry if d.get("company_id", company) == company]
+    if not docs:
+        raise LookupError(f"no ready documents in folder '{company}'")
+    return docs
+
+
+def ask(question: str, deps: Deps, k: int = 10, route: str = "cascade", decompose: bool = True,
+        company: str = "amat") -> dict:
     from answer import gather_context, generate, validate
     from classify import route_question
     from grounding import computed_source, ungrounded_numbers
 
-    docs = route_question(question, deps.registry, route, deps.llm, deps.router_model)
+    registry = company_registry(deps, company)
+    docs = route_question(question, registry, route, deps.llm, deps.router_model)
     chunks, p = gather_context(question, deps.collection, k, deps.embedder, deps.milvus, docs,
-                               decompose, deps.registry)
+                               decompose, registry, company=company)
     computed = computed_source(p) if p else None
     sources = chunks + ([computed] if computed else [])
     answer = generate(question, sources, deps.llm, deps.model)

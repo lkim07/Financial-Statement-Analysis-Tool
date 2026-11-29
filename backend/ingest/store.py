@@ -145,7 +145,7 @@ def set_status(conn: sqlite3.Connection, doc_id: str, status: str, error: str | 
 
 def update_metadata(conn: sqlite3.Connection, doc_id: str, **fields) -> None:
     """사용자가 표지에서 읽은 값을 고친다. 다시 처리해야 청크의 라벨('FY2025 10-K')에 반영된다."""
-    allowed = {"doc_type", "fiscal_year", "period_end"}
+    allowed = {"doc_type", "fiscal_year", "period_end", "exhibit_start_page"}
     if not fields or set(fields) - allowed:
         raise ValueError(f"can only change: {', '.join(sorted(allowed))}")
     sets = ", ".join(f"{k} = ?" for k in fields)

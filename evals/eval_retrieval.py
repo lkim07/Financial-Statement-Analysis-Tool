@@ -74,7 +74,7 @@ def evaluate(args) -> None:
     texts = [(BGE_PREFIX if args.prefix else "") + q["question"] for q in questions]
     vectors = model.encode(texts, normalize_embeddings=True)
 
-    registry = load_docs()
+    registry = load_docs(args.company)  # 한 회사씩 평가한다: 라우터는 회사가 섞이면 멈춘다 (decision 036)
     # 출력용 짧은 이름: 10-K는 "K25", 프록시는 "PX26" (프록시도 fiscal_year가 2025라 연도만으로는 구분이 안 된다)
     short = {d["doc_id"]: ("PX" + d["doc_id"][-2:] if d["doc_type"] == "DEF 14A" else f"K{d['fiscal_year'] % 100}")
              for d in registry}
@@ -198,6 +198,8 @@ def search_filter(args, docs: list[str] | None) -> str:
     parts = []
     if args.body_only:
         parts.append('section == "body"')
+    if args.company:
+        parts.append(f'company_id == "{args.company}"')
     if docs:
         parts.append("doc_id in [" + ", ".join(f'"{d}"' for d in docs) + "]")
     return " and ".join(parts)
@@ -238,6 +240,7 @@ if __name__ == "__main__":
     parser.add_argument("--keep-original", type=int, default=4, help="seats reserved for the original question")
     parser.add_argument("--no-statement-seat", action="store_true",
                         help="do not add the income statement chunk the bridge used")
+    parser.add_argument("--company", default="amat", help="company folder to evaluate (golden is per company)")
     parser.add_argument("--note", default="")
     args = parser.parse_args()
     if args.route in ("cascade", "llm"):

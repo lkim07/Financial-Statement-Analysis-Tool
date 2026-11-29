@@ -17,7 +17,7 @@ def client(monkeypatch):
     main.STATE["deps"] = Deps(embedder=None, milvus=None, llm=None, model="m", router_model="m",
                               collection="test", registry=REGISTRY)
     uploads.WORKER["worker"] = object()  # 실제 워커(임베딩 모델, Milvus)를 띄우지 않는다
-    monkeypatch.setattr(main, "ask", lambda question, deps, k, route, decompose: {
+    monkeypatch.setattr(main, "ask", lambda question, deps, k, route, decompose, company="amat": {
         "question": question, "status": "answered", "k": k, "route": {"docs": [], "decomposed": decompose}})
     with TestClient(main.app) as c:
         yield c

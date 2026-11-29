@@ -183,6 +183,7 @@ def main() -> None:
     parser.add_argument("--route", choices=["none", "rule", "cascade", "llm"], default="none",
                         help="pick documents from the question (cascade: rules, LLM only when unsure)")
     parser.add_argument("--decompose", action="store_true", help="bridge decomposition for net income questions")
+    parser.add_argument("--company", default="amat", help="company folder: only its documents are searched")
     args = parser.parse_args()
 
     embedder = SentenceTransformer(EMBED_MODEL)
@@ -190,13 +191,13 @@ def main() -> None:
     milvus.load_collection(args.collection)
     llm = OpenAI()  # OPENAI_API_KEY 환경 변수를 읽는다
 
-    registry = load_docs()
+    registry = load_docs(args.company)
     if missing := missing_docs(milvus, args.collection, registry):
         raise SystemExit(f"collection '{args.collection}' has no chunks for: {', '.join(missing)}")
     router_model = os.environ.get("ROUTER_MODEL") or os.environ["OPENAI_MODEL"]
     docs = args.doc or route_question(args.question, registry, args.route, llm, router_model)
     chunks, p = gather_context(args.question, args.collection, args.k, embedder, milvus, docs,
-                               args.decompose, registry)
+                               args.decompose, registry, company=args.company)
     if p:
         chunks.append(computed_source(p))
         print("decompose:", ", ".join(f"{d['item']} {d['contribution']:+,.0f}" for d in p["drivers"]))

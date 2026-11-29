@@ -50,6 +50,33 @@ def detect_cover(text: str) -> dict:
     return out
 
 
+SIGNATURES = re.compile(r"^\s*(POWER OF ATTORNEY AND )?SIGNATURES?\s*$", re.IGNORECASE | re.MULTILINE)
+EXHIBIT_START = re.compile(r"^\s*Exhibit\s+\d+(\.\d+)?\b", re.IGNORECASE)
+
+
+def first_lines(text: str, n: int = 3) -> list[str]:
+    lines = [ln.strip() for ln in text.splitlines() if ln.strip() and ln.strip() != "Table of Contents"]
+    return lines[:n]
+
+
+def exhibit_start_page(page_texts: list[str]) -> int | None:
+    """첨부 서류가 시작하는 쪽 (1부터 센다). 못 찾으면 None.
+
+    10-K의 끝은 Item 15 -> 첨부 서류 목록(Exhibit Index) -> 서명란 -> 첨부 서류 순서다.
+    목록은 '무엇이 붙어 있나'일 뿐 첨부 서류가 아니다. 그래서 서명란 다음에 'Exhibit 21'처럼
+    첨부 서류 번호로 시작하는 첫 쪽을 찾는다. (AMAT FY2025: 84쪽 목록, 87쪽 서명, 88쪽 Exhibit 21)
+    """
+    signed = None
+    for i, text in enumerate(page_texts):
+        if signed is None:
+            if any(SIGNATURES.match(ln) for ln in first_lines(text)):
+                signed = i
+            continue
+        if any(EXHIBIT_START.match(ln) for ln in first_lines(text, 2)):
+            return i + 1
+    return None
+
+
 def name_key(name: str) -> str:
     """'Applied Materials, Inc.' -> 'applied materials',  'LAM RESEARCH CORPORATION' -> 'lam research'"""
     words = re.sub(r"[^a-z0-9 ]", " ", name.lower()).split()
@@ -68,4 +95,6 @@ if __name__ == "__main__":
     import pymupdf
 
     for path in sys.argv[1:]:
-        print(path, detect_cover(cover_text(pymupdf.open(path))))
+        pdf = pymupdf.open(path)
+        print(path, detect_cover(cover_text(pdf)), "exhibits from page",
+              exhibit_start_page([page.get_text() for page in pdf]))

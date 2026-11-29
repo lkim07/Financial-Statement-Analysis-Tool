@@ -60,6 +60,16 @@ def doc_types(question: str) -> list[str]:
     return [TEN_K]
 
 
+def one_company(docs: list[dict]) -> None:
+    """라우터와 브리지는 연도로 문서를 고른다. 두 회사의 FY2025 10-K가 섞이면 dict의 같은 칸을 덮어써서
+    한 회사의 문서가 조용히 사라진다 (Phase 6의 프록시 함정과 같다). 그래서 회사가 섞이면 멈춘다 (decision 036).
+    """
+    companies = {d.get("company_id") for d in docs} - {None}
+    if len(companies) > 1:
+        raise ValueError(f"documents from several companies: {', '.join(sorted(companies))}. "
+                         "Filter the registry to one company first (load_docs(company_id)).")
+
+
 def route_within_type(q: str, docs: list[dict], doc_type: str) -> list[str]:
     """2단계: 한 종류 안에서 연도로 고른다."""
     by_year = {d["fiscal_year"]: d["doc_id"] for d in docs if d["doc_type"] == doc_type}
@@ -82,6 +92,11 @@ def route_within_type(q: str, docs: list[dict], doc_type: str) -> list[str]:
 
 
 def route_docs(question: str, docs: list[dict], types: list[str] | None = None) -> list[str]:
+    one_company(docs)
+    return _route_docs(question, docs, types)
+
+
+def _route_docs(question: str, docs: list[dict], types: list[str] | None = None) -> list[str]:
     """types: 문서 종류를 밖에서 정했으면 (LLM 분류기, decision 026) 그것을 쓴다. 없으면 규칙."""
     q = question.lower()
     chosen = []

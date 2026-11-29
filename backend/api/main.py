@@ -85,6 +85,7 @@ class AskRequest(BaseModel):
     k: int = Field(default=10, ge=1, le=20)
     route: str = Field(default="cascade", pattern="^(none|rule|cascade|llm)$")
     decompose: bool = True
+    company_id: str = Field(default="amat", pattern=r"^[a-z0-9][a-z0-9-]{1,31}$")  # 9-5에서 화면이 폴더를 고른다
 
 
 @app.get("/health")
@@ -125,4 +126,8 @@ def get_summary(doc_id: str):
 @app.post("/ask")
 def post_ask(req: AskRequest):
     # 동기 함수(def)로 둔다: FastAPI가 스레드에서 돌려서, LLM을 기다리는 동안 서버가 멈추지 않는다
-    return ask(req.question, STATE["deps"], k=req.k, route=req.route, decompose=req.decompose)
+    try:
+        return ask(req.question, STATE["deps"], k=req.k, route=req.route, decompose=req.decompose,
+                   company=req.company_id)
+    except LookupError as e:
+        raise HTTPException(404, str(e)) from e

@@ -94,6 +94,24 @@ class Worker:
 
 # --- 실제 단계 (무거운 라이브러리는 여기서만 import한다) ---------------------------------
 
+def find_exhibits(doc: dict, connect=store.connect) -> int | None:
+    """첨부 서류 시작 쪽을 찾아 레지스트리에 적는다. 청킹이 이 값으로 본문/첨부를 나눈다 (decision 014)."""
+    import pymupdf
+
+    from detect import exhibit_start_page
+    from registry import pdf_path
+
+    with pymupdf.open(pdf_path(doc)) as pdf:
+        page = exhibit_start_page([p.get_text() for p in pdf])
+    if page:
+        conn = connect()
+        try:
+            store.update_metadata(conn, doc["doc_id"], exhibit_start_page=page)
+        finally:
+            conn.close()
+    return page
+
+
 def real_steps(embedder, milvus, collection: str, parser: str = "llamaparse") -> dict:
     from chunk import chunk_document
     from index import replace_document
@@ -103,6 +121,8 @@ def real_steps(embedder, milvus, collection: str, parser: str = "llamaparse") ->
     import extract
 
     def parsing(doc: dict) -> None:
+        if doc.get("exhibit_start_page") is None:  # 업로드한 문서: 첨부 서류가 어디서 시작하는지 찾는다
+            find_exhibits(doc)
         out = parsed_dir(doc, parser)
         out.mkdir(parents=True, exist_ok=True)
         cache = DATA / "cache" / parser / f"{doc['sha256']}.json"  # 내용이 같으면 어느 폴더든 한 번만 낸다
