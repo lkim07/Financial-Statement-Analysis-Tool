@@ -35,6 +35,11 @@ DB_PATH = "data/milvus.db"
 MODEL_NAME = "BAAI/bge-small-en-v1.5"
 BGE_PREFIX = "Represent this sentence for searching relevant passages: "
 GOLDEN = Path("evals/golden.jsonl")
+
+
+def golden_path(company: str) -> Path:
+    """회사마다 골든 파일이 따로 있다. AMAT는 처음부터 쓰던 golden.jsonl."""
+    return GOLDEN if company == "amat" else Path(f"evals/golden_{company}.jsonl")
 FIELDS = ["page", "heading", "locations", "doc_id", "doc_label"]
 LLM = {"client": None, "model": None}  # --route cascade|llm 일 때만 채운다
 RESULTS = Path("evals/results.md")
@@ -56,7 +61,7 @@ def chunk_pages(entity: dict) -> set[tuple[str, int]]:
 
 
 def evaluate(args) -> None:
-    golden = [json.loads(line) for line in GOLDEN.read_text(encoding="utf-8-sig").splitlines() if line.strip()]
+    golden = [json.loads(line) for line in golden_path(args.company).read_text(encoding="utf-8-sig").splitlines() if line.strip()]
     questions = [q for q in golden if q["type"] != "unanswerable"]
 
     model = SentenceTransformer(MODEL_NAME)

@@ -33,7 +33,7 @@ from answer import gather_context, generate, missing_docs, validate  # noqa: E40
 from grounding import computed_source, expand_citations, ungrounded_numbers  # noqa: E402
 from router import load_docs  # noqa: E402
 from classify import route_question  # noqa: E402
-from eval_retrieval import DB_PATH, GOLDEN, doc_of, norm
+from eval_retrieval import DB_PATH, doc_of, golden_path, norm
 from eval_retrieval import MODEL_NAME as EMBED_MODEL_NAME  # noqa: E402
 
 RUNS_DIR = Path("evals/runs")
@@ -41,7 +41,7 @@ RESULTS = Path("evals/results_answer.md")
 
 
 def main(args) -> None:
-    golden = [json.loads(line) for line in GOLDEN.read_text(encoding="utf-8-sig").splitlines() if line.strip()]
+    golden = [json.loads(line) for line in golden_path(args.company).read_text(encoding="utf-8-sig").splitlines() if line.strip()]
     model_name = os.environ["OPENAI_MODEL"]
     router_model = os.environ.get("ROUTER_MODEL") or model_name
 

@@ -53,3 +53,22 @@
 | 2026-11-26 | docs_v2_3 | 10 | False | True | 0.94 | 0.90 | 52 | textnorm: \$ spacing [route: cascade] [decompose cov 0.8 dk 3 keep 4] |
 | 2026-11-27 | docs_v3 | 10 | False | True | 0.94 | 0.90 | 52 | docs_v3: company_id field [route: cascade] [decompose cov 0.8 dk 3 keep 4] |
 docs_v3 = docs_v2_3 (Same 0.90, top10): adding company_id does not affect to search| 2026-11-29 | docs_v3 | 10 | False | True | 0.94 | 0.90 | 52 | company-scoped registry (decision 036) [route: cascade] [decompose cov 0.8 dk 3 keep 4] |
+| 2026-11-30 | docs_v3 | 10 | False | True | 1.00 | 0.96 | 14 | Lam golden v1 [route: cascade] [decompose cov 0.8 dk 3 keep 4] |
+
+
+## Phase 9-4: Lam Research golden v1 (2026-11-30)
+
+Golden: `evals/golden_lrcx.jsonl`, 15 questions on the FY2025 10-K only. Drafted by Claude from MD&A
+sentences, so questions are mostly single-hop and not comparable to the AMAT set (selection bias).
+
+- Retrieval (cascade, decompose, k=10, n=14): page recall 1.00, quote recall 0.96.
+  Miss: l14 cash-flow cause (no cash-flow bridge; same limit as AMAT q04).
+- Answers (n=15): status 15/15, citations 15/15, numbers 15/15, evidence hit 0.89.
+  l10 cited the cash flow statement (p42) instead of MD&A p35 -> added alternatives -> 2/2.
+- Faithfulness: 18/19 supported, 1 partial, 0 unsupported. The judge did not see the chunk heading
+  where Lam puts "(in thousands)", so it could not verify units -> judge now gets the heading line
+  (2 partials -> supported). l01-s3 flipped supported -> partial between runs: judge variance.
+- Leak check: no `amat-` document in any retrieved, cited or computed source.
+- Company-scoped registry (decision 036): AMAT unchanged at page 0.94 / quote 0.90.
+
+

@@ -59,11 +59,16 @@ still be stated in a report source."""
 
 
 def load_chunks() -> dict[str, str]:
-    """모든 문서의 LlamaParse 청크. 청크 ID에 문서 ID가 들어 있어서 겹치지 않는다."""
+    """모든 문서의 LlamaParse 청크. 청크 ID에 문서 ID가 들어 있어서 겹치지 않는다.
+
+    답변 LLM이 본 것과 같은 모양으로 보여 준다: 제목 줄까지. Lam의 표는 단위("(in thousands)")가
+    제목 자리에만 있어서, 본문만 보여 주면 채점 LLM이 단위를 확인할 수 없다 (Phase 9-4).
+    """
     chunks = {}
     for path in sorted(CHUNKS_DIR.glob("*/llamaparse.jsonl")):
         with open(path, encoding="utf-8") as f:
-            chunks.update({c["chunk_id"]: c["text"] for c in (json.loads(line) for line in f if line.strip())})
+            for c in (json.loads(line) for line in f if line.strip()):
+                chunks[c["chunk_id"]] = f"(page {c['page']}, {c.get('heading') or ''})\n{c['text']}"
     return chunks
 
 

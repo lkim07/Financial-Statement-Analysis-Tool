@@ -6,6 +6,26 @@ Only choices with real alternatives are recorded here.
 
 ---
 
+## 037 Per-company golden sets; the judge sees what the answerer saw
+
+Date: 2026-11-30
+Status: accepted (extends 016, 021)
+
+Context: Lam needs its own questions, and AMAT's golden file must keep working unchanged. The first
+Lam judge run marked two correct answers as partial because the judge got the chunk text without the
+heading, and Lam's unit line ("(in thousands)") sits in the heading.
+
+Decision:
+- One golden file per company: `evals/golden.jsonl` (amat), `evals/golden_<company>.jsonl` otherwise.
+  Evals take `--company`. Quote validation also reads uploaded documents from `data/app.db`.
+- The judge shows each source as the answering model saw it: heading line plus text.
+- Golden provenance is recorded with the results (who wrote the questions, how), because a set drafted
+  from the source sentences scores higher than one written by a reader.
+
+Consequences: AMAT and Lam scores are reported side by side but not compared directly.
+
+---
+
 ## 036 One company per question: routing and bridges refuse a mixed registry
 
 Date: 2026-11-28
