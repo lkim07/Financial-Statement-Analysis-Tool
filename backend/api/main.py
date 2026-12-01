@@ -8,6 +8,7 @@
     GET  /docs/{doc_id}/pdf   PDF 파일 (뷰어가 연다)
     GET  /reports/{doc_id}/summary   핵심 지표 + 순이익 워터폴 (숫자 테이블, LLM 없음)
     POST /ask                 질문 -> 답변 + 출처 + 하이라이트
+    회사 폴더, 업로드, 처리 상태, 피드백: uploads.py (Phase 9)
 """
 
 import os
@@ -22,9 +23,10 @@ from pydantic import BaseModel, Field
 
 ROOT = Path(__file__).resolve().parents[1]
 sys.path[:0] = [str(Path(__file__).resolve().parent), str(ROOT / "rag"), str(ROOT / "ingest"), str(ROOT / "numbers")]
+import uploads  # noqa: E402
 from service import Deps, ask, report_summary  # noqa: E402
 
-COLLECTION = os.environ.get("COLLECTION", "docs_v2_3")
+COLLECTION = os.environ.get("COLLECTION", "docs_v3")
 STATE: dict = {}
 
 
@@ -40,22 +42,78 @@ def build_deps() -> Deps:
     milvus.load_collection(COLLECTION)
     registry = load_docs()
     if missing := missing_docs(milvus, COLLECTION, registry):
-        raise RuntimeError(f"collection '{COLLECTION}' has no chunks for: {', '.join(missing)}")
+        registry = heal_missing(missing, registry)
     model = os.environ["OPENAI_MODEL"]
     return Deps(embedder=SentenceTransformer(EMBED_MODEL), milvus=milvus, llm=OpenAI(), model=model,
                 router_model=os.environ.get("ROUTER_MODEL") or model, collection=COLLECTION, registry=registry)
+
+
+def heal_missing(missing: list[str], registry: list[dict]) -> list[dict]:
+    """레지스트리(SQLite)는 ready라는데 검색(Milvus)에 청크가 없는 문서.
+
+    두 저장소를 한 트랜잭션으로 묶을 수 없어서 생길 수 있는 어긋남이다 (예: 청크를 지운 뒤 목록에서
+    빼기 전에 서버가 꺼짐). 업로드한 문서는 처음부터 다시 처리하면 맞춰진다: 파이프라인은 멱등이고
+    파싱은 캐시에서 온다. 그래서 서버를 멈추지 않고 대기열에 다시 넣는다 (워커가 켜질 때 가져간다).
+    기본 제공 문서(sources.json)는 그렇게 고칠 수 없으니 예전처럼 멈추고 알린다 (decision 040).
+    """
+    import store
+    from router import load_docs
+
+    by_id = {d["doc_id"]: d for d in registry}
+    built_in = [d for d in missing if not by_id[d]["file"].startswith("uploads/")]
+    if built_in:
+        raise RuntimeError(f"collection '{COLLECTION}' has no chunks for: {', '.join(built_in)}. "
+                           "Rebuild it with backend/ingest/index.py.")
+    conn = store.connect()
+    try:
+        for doc_id in missing:
+            store.set_status(conn, doc_id, "uploaded",
+                             warning="search data was missing at startup; processing again")
+    finally:
+        conn.close()
+    print(f"[startup] no chunks in '{COLLECTION}' for {', '.join(missing)}: requeued for processing")
+    return load_docs()  # 다시 처리가 끝날 때까지 질문 목록에서는 빠진다
+
+
+def refresh_registry(doc_id: str | None = None) -> None:
+    """문서가 ready가 되면 라우터와 문서 목록이 바로 보도록 레지스트리를 다시 읽는다."""
+    from router import load_docs
+    STATE["deps"].registry = load_docs()
+
+
+def remove_document(doc: dict) -> None:
+    """워커가 문서를 지울 때. 하이라이트용으로 열어 둔 PDF를 먼저 닫는다 (Windows는 열린 파일을 못 지운다)."""
+    from pipeline import remove_outputs
+    deps = STATE["deps"]
+    if pdf := deps.pdfs.pop(doc["doc_id"], None):
+        pdf.close()
+    remove_outputs(doc, deps.milvus, deps.collection)
+
+
+def build_worker():
+    from pipeline import Worker, real_steps
+    deps = STATE["deps"]
+    w = Worker(real_steps(deps.embedder, deps.milvus, deps.collection), on_ready=refresh_registry,
+               remover=remove_document, on_removed=refresh_registry)
+    if orphans := w.start():
+        print(f"requeued unfinished uploads: {', '.join(orphans)}")
+    return w
 
 
 @asynccontextmanager
 async def lifespan(app: FastAPI):
     if STATE.get("deps") is None:  # 테스트는 가짜 Deps를 미리 넣어 둔다
         STATE["deps"] = build_deps()
+    if uploads.WORKER["worker"] is None:  # 테스트는 가짜 워커를 미리 넣어 둔다
+        uploads.WORKER["worker"] = build_worker()
+        uploads.WORKER["on_change"] = refresh_registry
     yield
     for pdf in STATE["deps"].pdfs.values():
         pdf.close()
 
 
 app = FastAPI(title="Evidence-Based Financial Report Analyst", lifespan=lifespan)
+app.include_router(uploads.router)
 app.add_middleware(CORSMiddleware, allow_origins=["http://localhost:3000", "http://localhost:5173"],
                    allow_methods=["*"], allow_headers=["*"])
 
@@ -65,6 +123,7 @@ class AskRequest(BaseModel):
     k: int = Field(default=10, ge=1, le=20)
     route: str = Field(default="cascade", pattern="^(none|rule|cascade|llm)$")
     decompose: bool = True
+    company_id: str = Field(default="amat", pattern=r"^[a-z0-9][a-z0-9-]{1,31}$")  # 9-5에서 화면이 폴더를 고른다
 
 
 @app.get("/health")
@@ -77,7 +136,7 @@ def health():
 def list_docs():
     from registry import doc_label
     return [{"doc_id": d["doc_id"], "label": doc_label(d), "doc_type": d["doc_type"],
-             "fiscal_year": d["fiscal_year"]} for d in STATE["deps"].registry]
+             "fiscal_year": d["fiscal_year"], "company_id": d.get("company_id")} for d in STATE["deps"].registry]
 
 
 @app.get("/docs/{doc_id}/pdf")
@@ -105,4 +164,8 @@ def get_summary(doc_id: str):
 @app.post("/ask")
 def post_ask(req: AskRequest):
     # 동기 함수(def)로 둔다: FastAPI가 스레드에서 돌려서, LLM을 기다리는 동안 서버가 멈추지 않는다
-    return ask(req.question, STATE["deps"], k=req.k, route=req.route, decompose=req.decompose)
+    try:
+        return ask(req.question, STATE["deps"], k=req.k, route=req.route, decompose=req.decompose,
+                   company=req.company_id)
+    except LookupError as e:
+        raise HTTPException(404, str(e)) from e

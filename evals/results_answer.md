@@ -15,3 +15,5 @@
 | 2026-11-23 | gpt-6-luna | docs_v2_2 | 10 | 2/2 | 2/2 | 0.50 | answers_20261123-055117.jsonl | EPS bridge [route rule, decompose, numbers ok 2/2] |
 | 2026-11-24 | gpt-6-luna | docs_v2_2 | 10 | 52/58 | 58/58 | 0.73 | answers_20261124-044855.jsonl | Phase 7 final [route cascade, decompose, numbers ok 58/58] |                     docs_v2_2 used by mistake: proxy questions had empty context
 | 2026-11-24 | gpt-6-luna | docs_v2_3 | 10 | 58/58 | 58/58 | 0.83 | answers_20261124-050047.jsonl | Phase 7 final (docs_v2_3) [route cascade, decompose, numbers ok 58/58] |
+| 2026-11-30 | gpt-6-luna | docs_v3 | 10 | 15/15 | 15/15 | 0.89 | answers_20261130-060623.jsonl | Lam golden v1 [route cascade, decompose, numbers ok 15/15] |
+| 2026-11-30 | gpt-6-luna | docs_v3 | 10 | 1/1 | 1/1 | 1.00 | answers_20261130-063947.jsonl | l10 alternatives [route cascade, decompose, numbers ok 1/1] |

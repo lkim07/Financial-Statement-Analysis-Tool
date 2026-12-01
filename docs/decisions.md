@@ -3,6 +3,209 @@
 Newest first. Each entry: context, decision, consequences.
 Only choices with real alternatives are recorded here.
 
+
+---
+
+## 041 Proxy statements can be uploaded
+
+Date: 2026-12-01
+Status: accepted (extends 034)
+
+Context: Uploads were limited to 10-K to keep Phase 9 small. The pipeline and the router already handle
+DEF 14A (decision 026).
+
+Decision: accept 10-K and DEF 14A. Proxies skip number extraction (no financial statements) and ask the
+user for the fiscal year (the cover has no "fiscal year ended"). Doc ids: `<company>-10k-fy2025`,
+`<company>-def14a-fy2025`. 10-K/A and 10-Q are still rejected (partial amendment; quarterly data does
+not fit yearly bridges).
+
+Consequences: a company folder can hold the same document mix as the built-in AMAT set.
+
+---
+
+## 040 Deletes, cancels and moves go through the worker; startup self-heal
+
+Date: 2026-12-01
+Status: accepted (extends 034)
+
+Context: A move deleted Milvus chunks, then failed to delete the old PDF (Windows: the file was open for
+highlights). The old document stayed `ready` with no chunks and the new one was never queued. On the
+next start the app refused to run. Deleting inside the API request could also race the worker
+(a cancelled document re-inserted after removal).
+
+Decision:
+- The API only marks a document `deleting` and queues it. The single worker removes its outputs
+  (Milvus chunks first, then facts and files, then the row) between steps. Step changes use one
+  conditional UPDATE (`WHERE status != 'deleting'`), so a cancel can never be overwritten.
+- Cancel = delete while processing (stops after the current step). Folders: empty -> deleted at once;
+  otherwise marked and removed with their last document. Built-in sample documents cannot be deleted.
+- Move = create the document in the target folder with `replaces = old id`; the worker deletes the
+  original only after the copy reaches `ready`. A failed copy leaves the original intact.
+- File deletion is best effort (open PDFs are closed first; a leftover file is harmless).
+- Startup: an uploaded document that is `ready` without chunks is requeued instead of stopping the
+  server. Built-in documents still stop it (they need index.py).
+- Reprocessing keeps only cover-page warnings ("company mismatch"); others are recomputed.
+
+Consequences: SQLite and Milvus cannot share a transaction, so one writer plus idempotent steps keep
+them consistent. A cancel waits for the current step (a running LlamaParse call is still billed).
+
+---
+
+## 039 Keys stay, names change (rename)
+
+Date: 2026-11-30
+Status: accepted
+
+Context: Users want to rename folders and documents. `company_id` and `doc_id` are inside every chunk id,
+Milvus row, filter, fact row and file path.
+
+Decision: folders change name and ticker only; documents get an optional display `title`. Ids never
+change. Citation labels stay factual ("FY2025 10-K p38"), not the user's title. Renaming does not
+reprocess.
+
+Consequences: renames are instant and safe. Changing a folder (company) is a move (040), not a rename.
+
+---
+
+## 038 Units travel with the numbers; the UI converts for display
+
+Date: 2026-11-30
+Status: accepted
+
+Context: AMAT reports in USD millions, Lam in USD thousands. The UI assumed millions and showed
+Lam's revenue as "$18,435,591M". Highlights find numbers by their exact PDF text ("18,435,591").
+
+Decision: the API sends raw statement values plus a `unit` (KPIs, waterfall). The UI converts to dollars
+and picks a readable scale by magnitude ($18.4B, $599.9M, $812K). The bar detail also shows the raw
+statement value and unit.
+
+Consequences: one formatting function for every company; highlights keep working on the raw text.
+
+---
+
+## 037 Per-company golden sets; the judge sees what the answerer saw
+
+Date: 2026-11-30
+Status: accepted (extends 016, 021)
+
+Context: Lam needs its own questions, and AMAT's golden file must keep working unchanged. The first
+Lam judge run marked two correct answers as partial because the judge got the chunk text without the
+heading, and Lam's unit line ("(in thousands)") sits in the heading.
+
+Decision:
+- One golden file per company: `evals/golden.jsonl` (amat), `evals/golden_<company>.jsonl` otherwise.
+  Evals take `--company`. Quote validation also reads uploaded documents from `data/app.db`.
+- The judge shows each source as the answering model saw it: heading line plus text.
+- Golden provenance is recorded with the results (who wrote the questions, how), because a set drafted
+  from the source sentences scores higher than one written by a reader.
+
+Consequences: AMAT and Lam scores are reported side by side but not compared directly.
+
+---
+
+## 036 One company per question: routing and bridges refuse a mixed registry
+
+Date: 2026-11-28
+Status: accepted (extends 033)
+
+Context: After Lam's FY2025 10-K became ready, the registry held two FY2025 10-Ks. The router and
+bridge_source pick documents through a dict keyed by fiscal year, so the later one (lrcx) silently
+replaced AMAT's: AMAT questions without a year would have been answered from Lam's report. The
+company filter from decision 033 applied to vector search only, not to the documents the router and the
+bridge were given. Bridge statement chunks are fetched by id and bypass search filters.
+
+Decision: every question belongs to one company. The API takes `company_id`; the registry, router,
+bridge, decomposition and search filter all see only that company's documents. `route_docs` and
+`bridge_source` raise when given documents from more than one company. Evals and the CLI take
+`--company` (default amat); golden sets are evaluated per company.
+
+Consequences: the dict-overwrite trap now fails loudly instead of silently. Cross-company questions
+need their own design (Phase 10), not this path.
+
+---
+
+## 035 Reading a second company's statements
+
+Date: 2026-11-28
+Status: accepted (extends 022)
+
+Context: Lam Research's 10-K broke every AMAT assumption: the statement heading was replaced by the
+unit line, the header row was merged with the first data row, the cash flow header spans two rows with
+years inside dates, labels differ, cost of goods sold has three rows, "Gross margin" is dollars, tax is in
+parentheses, amounts are in thousands, and exhibits were not marked.
+
+Decision:
+- Find statements by heading first; otherwise by content (the page with the most distinct mapped items,
+  then following pages). Header rows: the first 3 rows may hold years (plain or in dates); merged
+  header/first-row cells are split on <br/> when the year count equals the value columns, else skipped.
+  Split table chunks inherit years from the previous chunk.
+- AMAT's keys are the common items; other labels are synonyms. "Total" rows win; components get their
+  own keys and a component check. One-line SG&A is `sg_a`. Percent values are never stored as amounts.
+- Tax sign is decided by arithmetic (pretax − tax = net income), not by label. Units come from
+  "(in thousands|millions)".
+- Two kinds of extraction problems: check errors (numbers wrong -> not stored) and coverage gaps
+  (required items missing -> stored, with a warning). Both surface as the document warning.
+- Exhibit start = first page starting with "Exhibit N" after the signatures page (matches the hand-set
+  values for both AMAT reports: 88, 89; Lam: 79).
+
+Consequences: Lam extracts with all checks passing for three years; AMAT facts unchanged (54/33/54/30).
+LLM label mapping is deferred until a third company needs it. The dashboard still assumes millions
+(fixed in 9-5).
+
+---
+
+## 034 Uploads: background processing, cover page detection, user corrections
+
+Date: 2026-11-27
+Status: accepted (extends 033)
+
+Context: Processing a 100-page PDF takes minutes, longer than HTTP timeouts. Users should not have to
+type metadata that the SEC cover page already states, but detection can be wrong.
+
+Decision:
+- `POST /companies/{id}/documents` validates (PDF magic bytes, 50 MB, 400 pages, Form 10-K only),
+  reads the cover page, and returns 202 at once. Same file in the same folder returns 200 and is not
+  processed again; another file for the same fiscal year is 409.
+- One background worker processes one document at a time: parsing -> chunking -> indexing ->
+  extracting -> ready | failed. Status, error and warning live in the database.
+- Every step replaces that document's output (parsed pages, Milvus chunks by doc_id, facts), so a
+  document can be processed again safely. On startup, unfinished documents are requeued. LlamaParse
+  responses are cached by sha256.
+- A failed number check leaves the document ready with a warning and stores no facts for it: Ask works,
+  the dashboard asks for review. A cover company name that does not match the folder is a warning.
+- Cover page values come from rules (form, "fiscal year ended", registrant name). Users can correct
+  them (`PATCH /documents/{id}`); each correction is stored in `feedback` with before/after values and
+  triggers reprocessing. `POST /feedback` takes reports about answers and numbers.
+
+Consequences: 
+- no Redis/Celery yet; the database row is the queue, so a separate worker (Phase 11, AWS) can take over without changing the states. One document at a time limits throughput, which is fine for a single-user demo.
+- Known gap: a restart during the LlamaParse call starts a new (paid) parse; the cache is written only after it returns. Fix later by storing the LlamaParse job id and resuming it.
+
+---
+
+## 033 Registry in SQLite; company is a hard filter
+
+Date: 2026-11-27
+Status: accepted (extends 019)
+
+Context: Phase 9 adds uploads into per-company folders. The registry (data/sources.json) would be
+rewritten by the server while it runs: two uploads finishing together can lose one entry, and a crash
+mid-write corrupts the file. Answers in one company's folder must never use another company's chunks.
+
+Decision:
+- `data/app.db` (SQLite) with `companies` and `documents(status, error, UNIQUE(company_id, sha256))`.
+  Each change is one row in a transaction. `data/sources.json` stays as the committed seed.
+- Same file in the same folder returns the existing document (no second parse). Same doc_id with a
+  different file is an error, never silently accepted.
+- Only `ready` documents are visible to the router and the dashboard.
+- Every chunk stores `company_id`, taken from the registry at index time. Retrieval always adds
+  `company_id == X` in code, independent of the router (which may be an LLM). The router also only
+  sees that company's documents. Company ids are validated before going into the filter expression.
+- New collection `docs_v3`; `docs_v2_3` kept for rollback and comparison.
+
+Consequences: existing modules read the same dict shape and did not change. The facts table keeps
+doc_id only; company comes from a join, so the fact is stored once.
+
 ---
 
 ## 032 CI installs light test dependencies

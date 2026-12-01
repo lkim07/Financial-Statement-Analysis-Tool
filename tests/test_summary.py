@@ -40,3 +40,12 @@ def test_pdf_text_matches_how_the_statement_prints_numbers():
 def test_why_question():
     d = {"label": "Operating expenses: Research, development and engineering", "current": 3570, "prior": 3233}
     assert why_question(d, 2025) == "Why did research, development and engineering increase in fiscal 2025?"
+
+
+def test_units_travel_with_the_numbers():
+    """화면이 단위를 보고 '$7.0B'로 바꾼다. 숫자 자체는 PDF에 적힌 그대로 둔다 (하이라이트 검색용)."""
+    cards = {c["item"]: c for c in kpis(FACTS, 2025)}
+    assert cards["net_income"]["unit"] == "USD_millions" and cards["net_income"]["current"] == 6998
+    assert cards["eps_diluted"]["unit"] == "USD_per_share"
+    assert cards["gross_margin"]["unit"] == "percent"
+    assert waterfall(FACTS, 2025)["unit"] == "USD_millions"

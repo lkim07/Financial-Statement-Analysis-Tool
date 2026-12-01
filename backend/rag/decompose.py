@@ -19,6 +19,7 @@ from pathlib import Path
 
 sys.path.insert(0, str(Path(__file__).resolve().parents[1] / "numbers"))
 from bridge import eps_bridge, load_facts, net_income_bridge  # noqa: E402
+from router import one_company  # noqa: E402
 
 # {dir}: 그 항목이 늘었으면 "increased", 줄었으면 "decreased"
 DRIVER_QUERIES = {
@@ -32,6 +33,7 @@ DRIVER_QUERIES = {
             "investments in product development",
     "general_admin": "General and administrative expenses {dir} primarily due to employee-related costs",
     "marketing_selling": "Marketing and selling expenses {dir} primarily due to employee-related costs",
+    "sg_a": "Selling, general and administrative expenses {dir} primarily due to employee-related costs",
     "restructuring": "Restructuring charges related to workforce reduction and severance",
     "interest_expense": "Interest expense {dir} due to changes in outstanding debt and senior notes",
     # EPS 브리지의 주식 수 효과
@@ -65,6 +67,7 @@ def bridge_source(question: str, registry: list[dict]) -> tuple[str, int] | None
 
     연도가 없으면 최신 리포트의 최신 연도. Y년 리포트가 없으면 Y+1년 리포트의 비교 연도를 쓴다.
     """
+    one_company(registry)  # 두 회사의 FY2025 10-K가 섞이면 같은 칸을 덮어쓴다
     # 브리지는 재무제표에서 나온다: 10-K만 본다 (프록시도 fiscal_year 2025라 섞이면 덮어쓴다)
     by_year = {d["fiscal_year"]: d["doc_id"] for d in registry if d.get("doc_type", "10-K") == "10-K"}
     years = [int(y) for y in YEAR.findall(question)]

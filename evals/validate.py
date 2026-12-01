@@ -89,11 +89,17 @@ def normalize(text: str) -> str:
 def check_quotes(rows: list[dict]) -> list[str]:
     """evidence의 quote가 그 문서의 그 page에 실제로 있는지 PDF를 열어 확인한다.
 
-    문서는 evidence의 doc(없으면 FY2025 10-K)으로 정하고, 파일 위치는 data/sources.json에서 찾는다.
+    문서는 evidence의 doc(없으면 FY2025 10-K)으로 정하고, 파일 위치는 data/sources.json과 data/app.db에서 찾는다.
     """
     import pymupdf  # --check-quotes를 쓸 때만 필요하므로 여기서 import한다
 
     sources = {d["doc_id"]: d for d in json.loads(Path("data/sources.json").read_text(encoding="utf-8-sig"))}
+    app_db = Path("data/app.db")  # 업로드한 문서(Phase 9)는 sources.json이 아니라 레지스트리 DB에만 있다
+    if app_db.exists():
+        import sqlite3
+        with sqlite3.connect(app_db) as conn:
+            sources |= {doc_id: {"doc_id": doc_id, "file": file}
+                        for doc_id, file in conn.execute("SELECT doc_id, file FROM documents")}
     pages_by_doc = {}  # 문서마다 페이지 텍스트를 한 번만 뽑아 둔다
 
     def pages_of(doc_id: str) -> list[str] | None:
