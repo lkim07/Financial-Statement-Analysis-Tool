@@ -31,13 +31,16 @@ def kpis(facts: list[dict], year: int) -> list[dict]:
         if item == "gross_margin":  # 손익계산서에 없는 비율: 코드가 계산한다
             cur = income[("gross_profit", year)]["value"] / income[("net_revenue", year)]["value"] * 100
             prev = income[("gross_profit", year - 1)]["value"] / income[("net_revenue", year - 1)]["value"] * 100
-            out.append({"item": item, "name": name, "kind": kind, "current": round(cur, 1),
+            out.append({"item": item, "name": name, "kind": kind, "unit": "percent", "current": round(cur, 1),
                         "prior": round(prev, 1), "change": round(cur - prev, 1), "computed": True,
                         "facts": [income[("gross_profit", year)], income[("net_revenue", year)]]})
             continue
         cur, prev = income[(item, year)], income[(item, year - 1)]
         change = cur["value"] - prev["value"]
-        out.append({"item": item, "name": name, "kind": kind, "current": cur["value"], "prior": prev["value"],
+        # 단위는 숫자와 같이 보낸다 (AMAT는 백만, Lam은 천 달러). 바꾸는 건 화면이 표시할 때만:
+        # PDF에서 하이라이트할 때는 원래 숫자("18,435,591")로 찾아야 하니까 (decision 038)
+        out.append({"item": item, "name": name, "kind": kind, "unit": cur["unit"],
+                    "current": cur["value"], "prior": prev["value"],
                     "change": round(change, 2),
                     "change_pct": round(change / abs(prev["value"]) * 100, 1) if prev["value"] else None,
                     "computed": False, "facts": [cur]})
@@ -67,7 +70,8 @@ def waterfall(facts: list[dict], year: int) -> dict:
     bars.append({"item": "net_income", "label": f"FY{year} net income", "kind": "total",
                  "start": 0, "end": b["net_income"], "value": b["net_income"],
                  "fact": income[("net_income", year)]})
-    return {"year": year, "prior_year": b["prior_year"], "change": b["change"], "bars": bars}
+    return {"year": year, "prior_year": b["prior_year"], "change": b["change"], "bars": bars,
+            "unit": income[("net_income", year)]["unit"]}
 
 
 def why_question(driver: dict, year: int) -> str:

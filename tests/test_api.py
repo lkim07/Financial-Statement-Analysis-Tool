@@ -31,7 +31,8 @@ def test_health(client):
 
 def test_list_docs(client):
     assert client.get("/docs/list").json() == [
-        {"doc_id": "amat-10k-fy2025", "label": "FY2025 10-K", "doc_type": "10-K", "fiscal_year": 2025}]
+        {"doc_id": "amat-10k-fy2025", "label": "FY2025 10-K", "doc_type": "10-K", "fiscal_year": 2025,
+         "company_id": None}]  # 테스트 레지스트리에는 회사 칸이 없다
 
 
 def test_unknown_pdf_is_404(client):

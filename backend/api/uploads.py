@@ -4,8 +4,13 @@
     POST  /companies                          make a folder {company_id, name, ticker?}
     GET   /companies/{id}/documents           every document in the folder, any status
     POST  /companies/{id}/documents           upload a 10-K PDF -> 202 (processing) or 200 (already there)
+    PATCH /companies/{id}                     rename a folder (the id stays)
+    DELETE /companies/{id}                    delete a folder and the documents in it
     GET   /documents/{doc_id}                 status, error, warning
-    PATCH /documents/{doc_id}                 fix what the cover page detection got wrong -> process again
+    PATCH /documents/{doc_id}                 rename (title only), or fix what the cover page detection got
+                                              wrong (fiscal year, period end) -> process again
+    DELETE /documents/{doc_id}                delete an uploaded document (or cancel its processing)
+    POST  /documents/{doc_id}/move            put a document uploaded to the wrong folder into another one
     POST  /documents/{doc_id}/retry           process a failed (or finished) document again
     POST  /feedback                           "this is wrong" reports from the user
 """
@@ -30,8 +35,13 @@ MAX_BYTES = 50 * 1024 * 1024  # 50 MB: 10-K는 보통 1~5 MB다
 MAX_PAGES = 400
 COMPANY_ID = re.compile(r"^[a-z0-9][a-z0-9-]{1,31}$")  # 필터 문자열과 파일 경로에 들어가므로 좁게 허용한다
 
-MISMATCH = "company mismatch: "
-WORKER: dict = {"worker": None}  # main.py가 서버를 켤 때 넣는다. 테스트는 가짜를 넣는다
+MISMATCH = "company mismatch: "  # pipeline.KEEP_WARNINGS와 같아야 한다 (다시 처리해도 남는 경고)
+# 받는 문서: 연차보고서와 주주총회 안내서(프록시). doc_id에 들어가는 짧은 이름 (decision 041)
+DOC_TYPES = {"10-K": "10k", "DEF 14A": "def14a"}
+# main.py가 서버를 켤 때 넣는다. 테스트는 가짜를 넣는다.
+# 지우기는 워커가 한다 (decision 040): API는 'deleting'으로 표시하고 대기열에 넣을 뿐이다.
+# on_change(): 질문용 문서 목록을 다시 읽는다 (지우기 중인 문서가 바로 질문에서 빠지게)
+WORKER: dict = {"worker": None, "on_change": None}
 router = APIRouter()
 
 
@@ -69,6 +79,56 @@ def create_company(body: CompanyIn):
             raise HTTPException(409, f"folder '{body.company_id}' already exists")
         store.add_company(conn, body.company_id, body.name, body.ticker)
         return store.get_company(conn, body.company_id)
+
+
+class CompanyRename(BaseModel):
+    name: str = Field(min_length=2, max_length=100)
+    ticker: str | None = Field(default=None, max_length=10)
+
+
+@router.patch("/companies/{company_id}")
+def rename_company(company_id: str, body: CompanyRename):
+    """이름만 바뀐다. company_id(폴더 열쇠)는 모든 청크와 필터에 들어 있어서 그대로 둔다."""
+    with db() as conn:
+        try:
+            store.rename_company(conn, company_id, body.name.strip(), (body.ticker or "").strip().upper() or None)
+        except KeyError as e:
+            raise HTTPException(404, f"unknown folder: {company_id}") from e
+        return store.get_company(conn, company_id)
+
+
+def request_delete(conn, doc: dict) -> None:
+    """지우기(처리 중이면 취소) 요청: 표시하고 워커에게 넘긴다. 워커가 단계 사이에서 보고 멈춘 뒤 지운다."""
+    if not doc["file"].startswith("uploads/"):
+        # 기본 제공 문서는 평가 골든셋이 기대고 있다: 화면에서 지우지 않는다
+        raise HTTPException(403, "built-in sample documents cannot be deleted")
+    if doc["status"] != "deleting":
+        store.mark_deleting(conn, doc["doc_id"])
+        worker().submit(doc["doc_id"])  # 처리 중인 문서라면 이 표시를 보고 멈추고, 이 작업은 '없음'으로 끝난다
+
+
+def changed() -> None:
+    if WORKER["on_change"]:
+        WORKER["on_change"]()
+
+
+@router.delete("/companies/{company_id}", status_code=202)
+def delete_company(company_id: str):
+    """빈 폴더는 바로, 문서가 있으면 문서를 모두 지운 뒤 워커가 폴더까지 지운다."""
+    with db() as conn:
+        if not store.get_company(conn, company_id):
+            raise HTTPException(404, f"unknown folder: {company_id}")
+        docs = store.list_documents(conn, company_id=company_id, status=None)
+        if not docs:
+            store.delete_company(conn, company_id)
+            return JSONResponse({"deleted": company_id}, status_code=200)
+        if any(not d["file"].startswith("uploads/") for d in docs):
+            raise HTTPException(403, "this folder has built-in sample documents and cannot be deleted")
+        store.mark_company_deleting(conn, company_id)
+        for d in docs:
+            request_delete(conn, d)
+    changed()
+    return {"deleting": company_id, "documents": [d["doc_id"] for d in docs]}
 
 
 @router.get("/companies/{company_id}/documents")
@@ -123,6 +183,8 @@ def upload_document(company_id: str, file: UploadFile = File(...),
         company = store.get_company(conn, company_id)
     if not company:
         raise HTTPException(404, f"unknown folder: {company_id}")
+    if company.get("deleting"):
+        raise HTTPException(409, "this folder is being deleted")
 
     tmp, sha = save_upload(file)
     try:
@@ -131,22 +193,27 @@ def upload_document(company_id: str, file: UploadFile = File(...),
             cover["fiscal_year"] = fiscal_year
         if period_end:
             cover["period_end"] = period_end
-        if cover["doc_type"] != "10-K":
-            raise HTTPException(400, f"only annual reports (Form 10-K) can be uploaded for now; "
-                                     f"the cover page says: {cover['doc_type'] or 'unknown form'}")
+        doc_type = cover["doc_type"]
+        if doc_type not in DOC_TYPES:
+            # 10-K/A(정정)는 원본의 일부만 담고, 10-Q(분기)는 연도 단위 브리지와 맞지 않는다
+            raise HTTPException(400, f"this kind of filing is not supported yet: {doc_type or 'unknown form'}. "
+                                     "Upload an annual report (10-K) or a proxy statement (DEF 14A).")
         if not cover["fiscal_year"]:
+            # 프록시 표지에는 'fiscal year ended'가 없다: 어느 회계연도에 대한 안내서인지 사용자가 정한다
+            hint = (" (for a proxy: the fiscal year it reports on, e.g. 2025 for the 2026 annual meeting)"
+                    if doc_type == "DEF 14A" else "")
             raise HTTPException(422, {"message": "could not read the fiscal year from the cover page; "
-                                                 "send fiscal_year as a form field", "detected": cover})
+                                                 f"send fiscal_year as a form field{hint}", "detected": cover})
 
-        doc_id = f"{company_id}-10k-fy{cover['fiscal_year']}"
-        doc = {"doc_id": doc_id, "company_id": company_id, "doc_type": "10-K",
+        doc_id = f"{company_id}-{DOC_TYPES[doc_type]}-fy{cover['fiscal_year']}"
+        doc = {"doc_id": doc_id, "company_id": company_id, "doc_type": doc_type,
                "fiscal_year": cover["fiscal_year"], "period_end": cover["period_end"],
                "file": f"uploads/{company_id}/{doc_id}.pdf", "sha256": sha}
         with db() as conn:
             try:
                 saved, created = store.add_document(conn, doc)
             except sqlite3.IntegrityError as e:
-                raise HTTPException(409, f"this folder already has a different FY{cover['fiscal_year']} 10-K "
+                raise HTTPException(409, f"this folder already has a different FY{cover['fiscal_year']} {doc_type} "
                                          f"({doc_id}). Delete it first or correct the fiscal year.") from e
             if not created:  # 같은 폴더에 같은 파일: 다시 처리하지 않고 있는 문서를 돌려준다
                 return JSONResponse({"document": saved, "created": False, "detected": cover}, status_code=200)
@@ -180,15 +247,22 @@ def document_status(doc_id: str):
 
 
 class MetadataIn(BaseModel):
+    title: str | None = Field(default=None, max_length=80)  # 표시 이름. ""이면 기본 이름으로 되돌린다
     fiscal_year: int | None = Field(default=None, ge=1990, le=2100)
     period_end: str | None = Field(default=None, pattern=r"^\d{4}-\d{2}-\d{2}$")
     note: str = Field(default="", max_length=500)
 
 
-@router.patch("/documents/{doc_id}", status_code=202)
+@router.patch("/documents/{doc_id}")
 def correct_metadata(doc_id: str, body: MetadataIn):
-    """표지 읽기가 틀렸을 때. 고친 기록은 피드백으로 남긴다: 어떤 표지에서 규칙이 틀리는지 모으려고."""
-    changes = body.model_dump(exclude_none=True, exclude={"note"})
+    """이름 바꾸기: 바로 끝난다. 표지 읽기가 틀렸을 때(연도, 기간): 고친 기록을 피드백으로 남기고 다시 처리한다."""
+    changes = body.model_dump(exclude_none=True, exclude={"note", "title"})
+    if body.title is not None:
+        with db() as conn:
+            get_or_404(conn, doc_id)
+            store.rename_document(conn, doc_id, body.title.strip())
+            if not changes:
+                return store.get_document(conn, doc_id)
     if not changes:
         raise HTTPException(400, "nothing to change")
     with db() as conn:
@@ -201,7 +275,21 @@ def correct_metadata(doc_id: str, body: MetadataIn):
                            {"before": before, "after": changes})
         store.set_status(conn, doc_id, "uploaded", warning=doc["warning"])
     worker().submit(doc_id)  # 라벨('FY2025 10-K')이 청크에 들어 있어서 다시 처리한다. 파싱은 캐시에서 온다
-    return {"doc_id": doc_id, "status": "uploaded", "changed": changes}
+    return JSONResponse({"doc_id": doc_id, "status": "uploaded", "changed": changes}, status_code=202)
+
+
+@router.delete("/documents/{doc_id}", status_code=202)
+def delete_document(doc_id: str):
+    """올린 문서와 그 문서로 만든 것을 모두 지운다. 처리 중이면 취소다: 워커가 지금 단계를 마치고 멈춘다.
+
+    API가 직접 지우지 않는 이유: 처리 중인 워커가 방금 지운 청크를 다시 넣을 수 있고, 지우다가 실패하면
+    'ready인데 청크가 없는' 문서가 남는다 (실제로 겪었다: Windows가 열린 PDF를 지우지 못해 중간에 멈췄다).
+    Milvus와 파일을 만지는 곳을 워커 하나로 모으면 둘 다 생기지 않는다 (decision 040).
+    """
+    with db() as conn:
+        request_delete(conn, get_or_404(conn, doc_id))
+    changed()
+    return {"doc_id": doc_id, "status": "deleting"}
 
 
 @router.post("/documents/{doc_id}/retry", status_code=202)
@@ -213,6 +301,70 @@ def retry(doc_id: str):
         store.set_status(conn, doc_id, "uploaded", warning=doc["warning"])
     worker().submit(doc_id)
     return {"doc_id": doc_id, "status": "uploaded"}
+
+
+class MoveIn(BaseModel):
+    company_id: str = Field(pattern=COMPANY_ID.pattern)
+
+
+@router.post("/documents/{doc_id}/move", status_code=202)
+def move_document(doc_id: str, body: MoveIn):
+    """잘못된 폴더에 올린 문서를 옮긴다 = 새 폴더에 새 문서로 만들어 처리하고, ready가 되면 옛 문서를 지운다.
+
+    순서가 중요하다: 새 폴더에서 처리가 실패하면 옛 문서가 그대로 남아 있어야 한다. 그래서 옛 문서는
+    워커가 새 문서를 ready로 만든 바로 뒤에 지운다 (documents.replaces). 그때까지 옛 문서로 질문할 수 있다.
+
+    company_id만 바꾸면 안 되는 이유: doc_id('lrcx-10k-fy2025'), 청크 id, Milvus의 company_id 칸,
+    숫자 테이블, 파일 경로에 옛 폴더가 들어 있다. 하나라도 빠뜨리면 회사 경계가 깨진다 (decision 036).
+    다시 처리는 이미 믿을 수 있는 길(멱등한 파이프라인)이고, 파싱은 sha256 캐시라 비용이 없다.
+    """
+    target = body.company_id
+    with db() as conn:
+        doc = get_or_404(conn, doc_id)
+        company = store.get_company(conn, target)
+        if not company:
+            raise HTTPException(404, f"unknown folder: {target}")
+        if target == doc["company_id"]:
+            raise HTTPException(400, "the document is already in this folder")
+        if doc["status"] not in ("ready", "failed"):
+            raise HTTPException(409, f"document is still processing ({doc['status']})")
+        if not doc["file"].startswith("uploads/"):
+            raise HTTPException(403, "built-in sample documents cannot be moved")
+        if company.get("deleting"):
+            raise HTTPException(409, "that folder is being deleted")
+        if pending := store.moving_to(conn, doc_id):
+            raise HTTPException(409, f"this document is already being moved ({pending})")
+
+        new_id = f"{target}-{DOC_TYPES.get(doc['doc_type'], '10k')}-fy{doc['fiscal_year']}"
+        new = {**doc, "doc_id": new_id, "company_id": target, "file": f"uploads/{target}/{new_id}.pdf"}
+        # 충돌은 파일을 건드리기 전에 확인한다: 복사부터 하면 그 폴더에 있던 같은 이름의 PDF를 덮어쓴다
+        same_file = conn.execute("SELECT 1 FROM documents WHERE company_id = ? AND sha256 = ?",
+                                 (target, doc["sha256"])).fetchone()
+        if store.get_document(conn, new_id) or same_file:
+            raise HTTPException(409, f"'{company['name']}' already has a FY{doc['fiscal_year']} {doc['doc_type']} "
+                                     "(or this same file)")
+        old_path, new_path = DATA / doc["file"], DATA / new["file"]
+        new_path.parent.mkdir(parents=True, exist_ok=True)
+        shutil.copyfile(old_path, new_path)  # 복사 먼저: 새 문서를 못 만들면 옛 문서는 그대로 남는다
+        try:
+            store.add_document(conn, new)  # status uploaded
+        except sqlite3.IntegrityError as e:  # 그사이 다른 요청이 같은 자리를 차지했다
+            new_path.unlink(missing_ok=True)
+            raise HTTPException(409, f"'{company['name']}' already has a FY{doc['fiscal_year']} {doc['doc_type']}") from e
+        store.set_replaces(conn, new_id, doc_id)
+        if doc.get("title"):
+            store.rename_document(conn, new_id, doc["title"])
+        cover = read_cover(new_path)
+        if not same_company(cover["company_name"], company["name"]):  # 옮긴 곳도 맞지 않으면 다시 알린다
+            store.set_status(conn, new_id, "uploaded", warning=f"{MISMATCH}cover page says "
+                             f"'{cover['company_name']}', but this folder is '{company['name']}'")
+        # 어느 폴더에 잘못 올리는지 모아 두면 나중에 표지로 폴더를 추천할 수 있다
+        store.add_feedback(conn, "metadata", "document moved to another folder", new_id,
+                           {"from": doc["company_id"], "to": target, "old_doc_id": doc_id})
+
+    worker().submit(new_id)  # 옛 문서는 이 문서가 ready가 될 때 워커가 지운다
+    changed()
+    return {"doc_id": new_id, "company_id": target, "status": "uploaded", "moved_from": doc_id}
 
 
 # --- 피드백 ------------------------------------------------------------------------------

@@ -36,11 +36,11 @@ export type AskResponse = {
   problems: string[];
 };
 
-export async function ask(question: string): Promise<AskResponse> {
+export async function ask(question: string, companyId: string): Promise<AskResponse> {
   const res = await fetch(`${API_URL}/ask`, {
     method: "POST",
     headers: { "Content-Type": "application/json" },
-    body: JSON.stringify({ question }),
+    body: JSON.stringify({ question, company_id: companyId }), // 회사 경계 (decision 036)
   });
   if (!res.ok) {
     throw new Error(`${res.status} ${res.statusText}: ${await res.text()}`);
@@ -59,10 +59,14 @@ export function firstTarget(source: Source): { page: number; y: number } {
 
 // ---------- 대시보드 (GET /reports/{doc_id}/summary) ----------
 
+/** 숫자와 함께 오는 단위. 숫자는 PDF에 적힌 그대로 오고, 화면이 표시할 때만 바꾼다 (decision 038). */
+export type Unit = "USD_millions" | "USD_thousands" | "USD_per_share" | "percent" | string;
+
 export type Kpi = {
   item: string;
   name: string;
   kind: "usd" | "pct" | "per_share";
+  unit: Unit;
   current: number;
   prior: number;
   change: number;
@@ -87,25 +91,135 @@ export type Summary = {
   label: string;
   year: number;
   kpis: Kpi[];
-  waterfall: { year: number; prior_year: number; change: number; bars: Bar[] };
+  waterfall: { year: number; prior_year: number; change: number; bars: Bar[]; unit: Unit };
 };
 
-export type DocInfo = { doc_id: string; label: string; doc_type: string; fiscal_year: number };
 
-async function getJson<T>(path: string): Promise<T> {
-  const res = await fetch(`${API_URL}${path}`);
-  if (!res.ok) throw new Error(`${res.status} ${res.statusText}: ${await res.text()}`);
+/** 서버가 준 오류 메시지를 그대로 보여 준다 (FastAPI는 {"detail": ...}로 보낸다). */
+async function request<T>(path: string, init?: RequestInit): Promise<T> {
+  const res = await fetch(`${API_URL}${path}`, init);
+  if (!res.ok) {
+    const text = await res.text();
+    let detail: unknown = text;
+    try {
+      detail = JSON.parse(text).detail ?? text;
+    } catch {
+      /* JSON이 아니면 글자 그대로 */
+    }
+    const message = typeof detail === "string" ? detail : ((detail as { message?: string }).message ?? text);
+    throw new ApiError(res.status, message);
+  }
   return res.json();
 }
 
-export const listDocs = () => getJson<DocInfo[]>("/docs/list");
+export class ApiError extends Error {
+  status: number; // 422 = 표지에서 연도를 못 읽음, 409 = 같은 연도의 다른 파일 ...
+  constructor(status: number, message: string) {
+    super(message);
+    this.status = status;
+  }
+}
+
+const getJson = <T,>(path: string) => request<T>(path);
+const sendJson = <T,>(method: string, path: string, body: unknown) =>
+  request<T>(path, { method, headers: { "Content-Type": "application/json" }, body: JSON.stringify(body) });
+
 export const getSummary = (docId: string) => getJson<Summary>(`/reports/${docId}/summary`);
 
-/** 숫자 표기: 백만 달러는 쉼표, EPS는 소수 둘째 자리, 비율은 %. 음수 부호는 통화 기호 앞에. */
-export function formatValue(value: number, kind: Kpi["kind"] | "usd"): string {
+// ---------- 회사 폴더와 업로드 (Phase 9, backend/api/uploads.py) ----------
+
+export type Company = {
+  company_id: string;
+  name: string;
+  ticker: string | null;
+  documents: Record<string, number>; // 상태별 문서 수
+  deleting?: number; // 1이면 지우는 중: 문서를 다 지우면 워커가 폴더도 지운다
+};
+
+export const STEPS = ["uploaded", "parsing", "chunking", "indexing", "extracting", "ready"] as const;
+export type Status = (typeof STEPS)[number] | "failed" | "deleting";
+
+export type Doc = {
+  doc_id: string;
+  company_id: string;
+  company: string;
+  doc_type: string;
+  fiscal_year: number | null;
+  period_end: string | null;
+  status: Status;
+  error: string | null;
+  warning: string | null;
+  title: string | null; // 사용자가 붙인 이름 (없으면 FY2025 10-K)
+  replaces: string | null; // 옮기는 중: 이 문서가 ready가 되면 지워질 옛 문서
+  file: string; // uploads/...면 사용자가 올린 파일 (지울 수 있다)
+  updated_at: string;
+};
+
+export type Detected = {
+  doc_type: string | null;
+  fiscal_year: number | null;
+  period_end: string | null;
+  company_name: string | null;
+  missing: string[];
+};
+
+export type UploadResult = { document: Doc; created: boolean; detected: Detected };
+
+export const docLabel = (d: Pick<Doc, "fiscal_year" | "doc_type"> & { title?: string | null }) =>
+  d.title || `FY${d.fiscal_year ?? "?"} ${d.doc_type}`;
+// 기본 제공 문서는 지우지 않는다. 처리 중인 문서도 지울 수 있다 = 업로드 취소 (decision 040)
+export const canDelete = (d: Doc) => d.file.startsWith("uploads/") && d.status !== "deleting";
+export const isWorking = (d: Doc) => d.status !== "ready" && d.status !== "failed";
+
+export const listCompanies = () => getJson<Company[]>("/companies");
+export const createCompany = (company_id: string, name: string, ticker?: string) =>
+  sendJson<Company>("POST", "/companies", { company_id, name, ticker: ticker || null });
+export const listCompanyDocs = (companyId: string) => getJson<Doc[]>(`/companies/${companyId}/documents`);
+export const renameCompany = (companyId: string, name: string, ticker: string) =>
+  sendJson<Company>("PATCH", `/companies/${companyId}`, { name, ticker: ticker || null });
+export const deleteCompany = (companyId: string) => request<unknown>(`/companies/${companyId}`, { method: "DELETE" });
+export const renameDoc = (docId: string, title: string) => sendJson<Doc>("PATCH", `/documents/${docId}`, { title });
+export const deleteDoc = (docId: string) => request<unknown>(`/documents/${docId}`, { method: "DELETE" });
+export const moveDoc = (docId: string, companyId: string) =>
+  sendJson<{ doc_id: string; company_id: string }>("POST", `/documents/${docId}/move`, { company_id: companyId });
+export const retryDoc = (docId: string) => sendJson<unknown>("POST", `/documents/${docId}/retry`, {});
+export const correctDoc = (docId: string, change: { fiscal_year?: number; period_end?: string }, note: string) =>
+  sendJson<unknown>("PATCH", `/documents/${docId}`, { ...change, note });
+export const sendFeedback = (kind: "answer" | "number" | "metadata" | "other", message: string,
+                             docId: string | null, context: Record<string, unknown>) =>
+  sendJson<{ id: number }>("POST", "/feedback", { kind, message, doc_id: docId, context });
+
+export function uploadDoc(companyId: string, file: File, fiscalYear?: number): Promise<UploadResult> {
+  const form = new FormData(); // multipart: 파일은 JSON으로 보낼 수 없다
+  form.append("file", file);
+  if (fiscalYear) form.append("fiscal_year", String(fiscalYear));
+  return request<UploadResult>(`/companies/${companyId}/documents`, { method: "POST", body: form });
+}
+
+// ---------- 숫자 표기 ----------
+
+const SCALE: Record<string, number> = { USD_millions: 1e6, USD_thousands: 1e3 };
+
+/** 금액을 실제 달러로 바꾼 뒤 크기에 맞는 단위로: $18.4B, $599.9M, $812K.
+    회사마다 보고 단위가 달라도(AMAT 백만, Lam 천) 화면에서는 같은 모양이 된다. */
+export function formatMoney(value: number, unit: Unit): string {
+  const dollars = Math.abs(value) * (SCALE[unit] ?? 1);
+  const sign = value < 0 ? "-" : "";
+  if (dollars >= 1e9) return `${sign}$${(dollars / 1e9).toFixed(dollars >= 1e11 ? 0 : 1)}B`;
+  if (dollars >= 1e6) return `${sign}$${(dollars / 1e6).toFixed(dollars >= 1e8 ? 0 : 1)}M`;
+  if (dollars >= 1e3) return `${sign}$${Math.round(dollars / 1e3)}K`;
+  return `${sign}$${Math.round(dollars)}`;
+}
+
+/** 지표 표기: 비율은 %, EPS는 소수 둘째 자리, 금액은 formatMoney. 음수 부호는 통화 기호 앞에. */
+export function formatValue(value: number, kind: Kpi["kind"], unit: Unit): string {
   const sign = value < 0 ? "-" : "";
   const abs = Math.abs(value);
   if (kind === "pct") return `${sign}${abs.toFixed(1)}%`;
   if (kind === "per_share") return `${sign}$${abs.toFixed(2)}`;
-  return `${sign}$${Math.round(abs).toLocaleString()}M`;
+  return formatMoney(value, unit);
 }
+
+/** 축 이름에 쓰는 단위 설명 */
+export const unitName = (unit: Unit) =>
+  unit === "USD_thousands" ? "USD thousands" : unit === "USD_millions" ? "USD millions" : unit;

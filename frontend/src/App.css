@@ -85,3 +85,65 @@ button { font: inherit; cursor: pointer; }
 .sw.total { background: #888780; } .sw.up { background: #2a78d6; } .sw.down { background: #e34948; }
 .bar-detail { margin-top: 8px; padding: 10px 12px; border: 1px solid #e5e7eb; border-radius: 8px; display: flex; gap: 12px; align-items: center; flex-wrap: wrap; }
 .bar-detail button { padding: 4px 10px; border: 1px solid #1f6feb; color: #1f6feb; background: white; border-radius: 6px; }
+
+/* ---------- Phase 9: 회사 폴더 사이드바 ---------- */
+.body { display: grid; flex: 1; min-height: 0; } /* 열 폭은 App.tsx가 정한다 (끌 수 있는 사이드바) */
+.body > main { min-width: 0; }
+.folders { padding: 8px; overflow-y: auto; overflow-x: hidden; font-size: 13px; min-width: 0; }
+.folders.collapsed { padding: 6px 2px; border-right: 1px solid #e3e1db; }
+.folders h2 { font-size: 11px; text-transform: uppercase; letter-spacing: 0.04em; color: #6b6a65; margin: 10px 0 4px; }
+.folders-head { display: flex; justify-content: space-between; align-items: center; }
+.folders-head h2 { margin-top: 0; }
+.icon { border: 0; background: none; cursor: pointer; color: #6b6a65; padding: 2px 4px; border-radius: 4px; }
+.icon:hover { background: #f0efec; }
+.divider.side { cursor: col-resize; }
+.company-list li { display: flex; align-items: center; border-radius: 6px; }
+.company-list li.active { background: #eaf2fc; }
+.company-list li .name { flex: 1; min-width: 0; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
+.company-list li.active .name { font-weight: 600; }
+.stack { display: flex; flex-direction: column; gap: 4px; width: 100%; }
+.doc-actions { display: flex; flex-wrap: wrap; gap: 8px; }
+.danger { color: #b42318; }
+button.danger:not(.link) { background: #b42318; color: white; border: 0; border-radius: 4px; padding: 2px 8px; }
+.confirm { flex-wrap: wrap; font-size: 12px; margin: 4px 0; }
+.offline { margin: 0; padding: 6px 12px; background: #fdf3dd; color: #8a5a00; font-size: 13px; }
+.company-list, .doc-list { list-style: none; margin: 0; padding: 0; }
+.company-list button.name { text-align: left; padding: 5px 6px; border: 0; background: none; cursor: pointer; }
+.badge { margin-left: 6px; font-size: 11px; padding: 1px 6px; border-radius: 10px; }
+.badge.working { background: #fdf3dd; color: #8a5a00; }
+.badge.failed { background: #fbebeb; color: #b42318; }
+.doc { padding: 6px; border: 1px solid #e3e1db; border-radius: 6px; margin-bottom: 6px; }
+.doc-head strong { overflow-wrap: anywhere; }
+.doc.failed { border-color: #f1b5b2; }
+.doc-head { display: flex; justify-content: space-between; gap: 6px; }
+.doc-status { font-size: 12px; color: #6b6a65; }
+.doc progress { width: 100%; height: 6px; }
+.warn { color: #8a5a00; font-size: 12px; margin: 4px 0; }
+.folders .error { font-size: 12px; }
+.new-folder input, .row input { width: 100%; margin-bottom: 4px; }
+.row { display: flex; gap: 4px; align-items: center; }
+.link { border: 0; background: none; color: #2a78d6; cursor: pointer; padding: 4px 0; }
+.link.small { font-size: 12px; }
+.upload { display: block; margin-top: 8px; padding: 8px; border: 1px dashed #b9b7b0; border-radius: 6px; text-align: center; cursor: pointer; color: #2a78d6; }
+.upload.disabled { opacity: 0.5; pointer-events: none; }
+.report textarea { width: 100%; }
+
+/* ---------- 편의 기능: 알림, 끌어다 놓기, 최근 질문 ---------- */
+.toasts { position: fixed; right: 16px; bottom: 16px; display: flex; flex-direction: column; gap: 8px; z-index: 20; }
+.toast { border: 0; border-radius: 8px; padding: 10px 14px; text-align: left; cursor: pointer; box-shadow: 0 2px 8px rgba(0,0,0,0.15); font-size: 13px; }
+.toast.ready { background: #e5f4e4; color: #1e5e1b; }
+.toast.failed { background: #fbebeb; color: #b42318; }
+.folders { position: relative; }
+.folders.drag-over { outline: 2px dashed #2a78d6; outline-offset: -4px; background: #f4f8fd; }
+.drop-hint { position: absolute; inset: 0; display: flex; align-items: center; justify-content: center; text-align: center; padding: 12px; color: #2a78d6; font-weight: 600; background: rgba(244, 248, 253, 0.9); z-index: 5; pointer-events: none; }
+.small-hint { display: block; font-size: 11px; color: #6b6a65; }
+.examples.recent { margin-bottom: 4px; }
+.answer-head { display: flex; justify-content: space-between; align-items: baseline; gap: 8px; }
+
+/* 폴더 ⋯ 메뉴 */
+.menu-wrap { position: relative; }
+.menu { position: absolute; right: 0; top: 100%; z-index: 10; min-width: 140px; background: white; border: 1px solid #e3e1db; border-radius: 6px; box-shadow: 0 4px 12px rgba(0,0,0,0.12); padding: 4px; display: flex; flex-direction: column; }
+.menu button { text-align: left; border: 0; background: none; padding: 6px 8px; border-radius: 4px; cursor: pointer; }
+.menu button:hover { background: #f0efec; }
+.menu-note { font-size: 11px; color: #6b6a65; padding: 6px 8px; }
+.company-list li.confirm { padding: 4px 6px; }

@@ -6,6 +6,83 @@ Only choices with real alternatives are recorded here.
 
 ---
 
+## 041 Proxy statements can be uploaded
+
+Date: 2026-12-01
+Status: accepted (extends 034)
+
+Context: Uploads were limited to 10-K to keep Phase 9 small. The pipeline and the router already handle
+DEF 14A (decision 026).
+
+Decision: accept 10-K and DEF 14A. Proxies skip number extraction (no financial statements) and ask the
+user for the fiscal year (the cover has no "fiscal year ended"). Doc ids: `<company>-10k-fy2025`,
+`<company>-def14a-fy2025`. 10-K/A and 10-Q are still rejected (partial amendment; quarterly data does
+not fit yearly bridges).
+
+Consequences: a company folder can hold the same document mix as the built-in AMAT set.
+
+---
+
+## 040 Deletes, cancels and moves go through the worker; startup self-heal
+
+Date: 2026-12-01
+Status: accepted (extends 034)
+
+Context: A move deleted Milvus chunks, then failed to delete the old PDF (Windows: the file was open for
+highlights). The old document stayed `ready` with no chunks and the new one was never queued. On the
+next start the app refused to run. Deleting inside the API request could also race the worker
+(a cancelled document re-inserted after removal).
+
+Decision:
+- The API only marks a document `deleting` and queues it. The single worker removes its outputs
+  (Milvus chunks first, then facts and files, then the row) between steps. Step changes use one
+  conditional UPDATE (`WHERE status != 'deleting'`), so a cancel can never be overwritten.
+- Cancel = delete while processing (stops after the current step). Folders: empty -> deleted at once;
+  otherwise marked and removed with their last document. Built-in sample documents cannot be deleted.
+- Move = create the document in the target folder with `replaces = old id`; the worker deletes the
+  original only after the copy reaches `ready`. A failed copy leaves the original intact.
+- File deletion is best effort (open PDFs are closed first; a leftover file is harmless).
+- Startup: an uploaded document that is `ready` without chunks is requeued instead of stopping the
+  server. Built-in documents still stop it (they need index.py).
+- Reprocessing keeps only cover-page warnings ("company mismatch"); others are recomputed.
+
+Consequences: SQLite and Milvus cannot share a transaction, so one writer plus idempotent steps keep
+them consistent. A cancel waits for the current step (a running LlamaParse call is still billed).
+
+---
+
+## 039 Keys stay, names change (rename)
+
+Date: 2026-11-30
+Status: accepted
+
+Context: Users want to rename folders and documents. `company_id` and `doc_id` are inside every chunk id,
+Milvus row, filter, fact row and file path.
+
+Decision: folders change name and ticker only; documents get an optional display `title`. Ids never
+change. Citation labels stay factual ("FY2025 10-K p38"), not the user's title. Renaming does not
+reprocess.
+
+Consequences: renames are instant and safe. Changing a folder (company) is a move (040), not a rename.
+
+---
+
+## 038 Units travel with the numbers; the UI converts for display
+
+Date: 2026-11-30
+Status: accepted
+
+Context: AMAT reports in USD millions, Lam in USD thousands. The UI assumed millions and showed
+Lam's revenue as "$18,435,591M". Highlights find numbers by their exact PDF text ("18,435,591").
+
+Decision: the API sends raw statement values plus a `unit` (KPIs, waterfall). The UI converts to dollars
+and picks a readable scale by magnitude ($18.4B, $599.9M, $812K). The bar detail also shows the raw
+statement value and unit.
+
+Consequences: one formatting function for every company; highlights keep working on the raw text.
+
+---
+
 ## 037 Per-company golden sets; the judge sees what the answerer saw
 
 Date: 2026-11-30

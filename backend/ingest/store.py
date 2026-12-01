@@ -22,7 +22,8 @@ DB_PATH = Path(os.environ.get("APP_DB", "data/app.db"))
 SOURCES = Path("data/sources.json")
 
 # 처리 단계. ready만 질문과 대시보드에 쓰인다. failed는 error 칸에 이유가 남는다.
-STATUSES = ("uploaded", "parsing", "chunking", "indexing", "extracting", "ready", "failed")
+# deleting: 사용자가 지우기(또는 처리 취소)를 눌렀다. 워커가 단계 사이에서 보고 멈춘 뒤 지운다 (decision 040)
+STATUSES = ("uploaded", "parsing", "chunking", "indexing", "extracting", "ready", "failed", "deleting")
 
 SCHEMA = """
 CREATE TABLE IF NOT EXISTS companies (
@@ -45,6 +46,7 @@ CREATE TABLE IF NOT EXISTS documents (
     status             TEXT NOT NULL,
     error              TEXT,                -- failed: 왜 실패했나
     warning            TEXT,                -- ready지만 확인이 필요한 것 (숫자 검산 실패, 폴더와 표지의 회사가 다름)
+    title              TEXT,                -- 사용자가 붙인 표시 이름 (없으면 'FY2025 10-K'). 인용 라벨은 바꾸지 않는다
     created_at         TEXT NOT NULL,
     updated_at         TEXT NOT NULL,
     UNIQUE (company_id, sha256)             -- 같은 폴더에 같은 파일 두 번 = 하나
@@ -61,14 +63,16 @@ CREATE TABLE IF NOT EXISTS feedback (       -- 사용자 리포트: 표지 정�
 
 # 이미 만들어진 app.db에는 CREATE TABLE IF NOT EXISTS가 새 칸을 더하지 않는다.
 # 그래서 칸을 추가할 때는 여기에 적는다 (아주 작은 마이그레이션).
-MIGRATIONS = [("documents", "warning", "TEXT")]
+MIGRATIONS = [("documents", "warning", "TEXT"), ("documents", "title", "TEXT"),
+              ("companies", "deleting", "INTEGER NOT NULL DEFAULT 0"),  # 문서를 다 지우면 폴더도 지운다
+              ("documents", "replaces", "TEXT")]  # 옮기기: 이 문서가 ready가 되면 지울 옛 문서 (decision 040)
 
-UNFINISHED = ("uploaded", "parsing", "chunking", "indexing", "extracting")
+UNFINISHED = ("uploaded", "parsing", "chunking", "indexing", "extracting", "deleting")  # 재시작하면 마저 한다
 FEEDBACK_KINDS = ("metadata", "answer", "number", "other")
 
 # 예전 sources.json과 같은 모양의 dict를 돌려준다. 그래서 registry.py를 쓰던 코드는 그대로 동작한다.
 DOC_COLUMNS = """d.doc_id, d.company_id, c.name AS company, c.ticker, d.doc_type, d.fiscal_year, d.period_end,
-    d.file, d.sha256, d.exhibit_start_page, d.source_url, d.filing_url, d.status, d.error, d.warning, d.updated_at"""
+    d.file, d.sha256, d.exhibit_start_page, d.source_url, d.filing_url, d.status, d.error, d.warning, d.title, d.replaces, d.updated_at"""
 
 
 def now() -> str:
@@ -97,7 +101,9 @@ def migrate(conn: sqlite3.Connection) -> None:
 
 def add_company(conn: sqlite3.Connection, company_id: str, name: str, ticker: str | None = None) -> None:
     with conn:  # with conn = 트랜잭션: 블록이 끝나면 commit, 예외가 나면 rollback
-        conn.execute("INSERT OR IGNORE INTO companies VALUES (?, ?, ?, ?)", (company_id, name, ticker, now()))
+        # 칸 이름을 적는다: 마이그레이션으로 칸이 늘어도 깨지지 않게 (VALUES만 쓰면 칸 수가 맞아야 한다)
+        conn.execute("INSERT OR IGNORE INTO companies (company_id, name, ticker, created_at) VALUES (?, ?, ?, ?)",
+                     (company_id, name, ticker, now()))
 
 
 def add_document(conn: sqlite3.Connection, doc: dict, status: str = "uploaded") -> tuple[dict, bool]:
@@ -154,6 +160,69 @@ def update_metadata(conn: sqlite3.Connection, doc_id: str, **fields) -> None:
                            (*fields.values(), now(), doc_id))
     if cur.rowcount == 0:
         raise KeyError(doc_id)
+
+
+def rename_document(conn: sqlite3.Connection, doc_id: str, title: str | None) -> None:
+    """표시 이름만 바꾼다. 처리 결과(청크, 숫자)와 인용 라벨에는 영향이 없어서 다시 처리하지 않는다."""
+    with conn:
+        # updated_at은 그대로 둔다: 화면은 처리 시각으로 요약을 캐시한다. 이름만 바뀌면 숫자는 같다
+        cur = conn.execute("UPDATE documents SET title = ? WHERE doc_id = ?", (title or None, doc_id))
+    if cur.rowcount == 0:
+        raise KeyError(doc_id)
+
+
+def rename_company(conn: sqlite3.Connection, company_id: str, name: str, ticker: str | None) -> None:
+    """이름과 티커만 바꾼다. company_id는 청크와 필터에 들어 있는 열쇠라 바꾸지 않는다 (decision 039)."""
+    with conn:
+        cur = conn.execute("UPDATE companies SET name = ?, ticker = ? WHERE company_id = ?", (name, ticker, company_id))
+    if cur.rowcount == 0:
+        raise KeyError(company_id)
+
+
+def delete_document(conn: sqlite3.Connection, doc_id: str) -> None:
+    with conn:
+        conn.execute("DELETE FROM documents WHERE doc_id = ?", (doc_id,))
+
+
+def advance(conn: sqlite3.Connection, doc_id: str, status: str, error: str | None = None,
+            warning: str | None = None) -> bool:
+    """워커용 set_status: 지우기가 요청된 문서는 덮어쓰지 않는다. False면 지우기가 요청된 것.
+
+    '확인하고 쓰기'를 두 번에 나누면 그 사이에 사용자가 지우기를 눌러도 다음 단계 이름으로 덮어써서
+    취소가 사라진다. 조건을 UPDATE 안에 넣으면 한 번에 끝난다 (원자적).
+    """
+    check_status(status)
+    with conn:
+        cur = conn.execute("UPDATE documents SET status = ?, error = ?, warning = ?, updated_at = ?"
+                           " WHERE doc_id = ? AND status != 'deleting'", (status, error, warning, now(), doc_id))
+    return cur.rowcount == 1
+
+
+def set_replaces(conn: sqlite3.Connection, doc_id: str, old_doc_id: str | None) -> None:
+    with conn:
+        conn.execute("UPDATE documents SET replaces = ? WHERE doc_id = ?", (old_doc_id, doc_id))
+
+
+def moving_to(conn: sqlite3.Connection, old_doc_id: str) -> str | None:
+    """이 문서를 대신할 새 문서(옮기는 중)가 있으면 그 id."""
+    row = conn.execute("SELECT doc_id FROM documents WHERE replaces = ?", (old_doc_id,)).fetchone()
+    return row["doc_id"] if row else None
+
+
+def mark_deleting(conn: sqlite3.Connection, doc_id: str) -> None:
+    with conn:
+        conn.execute("UPDATE documents SET status = 'deleting', updated_at = ? WHERE doc_id = ?", (now(), doc_id))
+
+
+def mark_company_deleting(conn: sqlite3.Connection, company_id: str) -> None:
+    with conn:
+        conn.execute("UPDATE companies SET deleting = 1 WHERE company_id = ?", (company_id,))
+
+
+def delete_company(conn: sqlite3.Connection, company_id: str) -> None:
+    """빈 폴더만 지운다. 문서가 남아 있으면 foreign key가 막는다."""
+    with conn:
+        conn.execute("DELETE FROM companies WHERE company_id = ?", (company_id,))
 
 
 def unfinished(conn: sqlite3.Connection) -> list[str]:

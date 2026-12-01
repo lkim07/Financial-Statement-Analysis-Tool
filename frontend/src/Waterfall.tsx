@@ -1,15 +1,16 @@
 // 순이익 워터폴을 SVG로 직접 그린다.
 // 막대마다 서버가 계산한 start/end(누적 높이)를 그대로 쓴다. 이 컴포넌트는 "값 -> 화면 좌표"만 한다.
-import type { Bar } from "./api";
+import type { Bar, Unit } from "./api";
+import { formatMoney, unitName } from "./api";
 
 const W = 720; // viewBox 폭. 실제 화면 폭은 CSS(width: 100%)가 정하고, SVG가 알아서 늘이고 줄인다
 const H = 300;
 const PAD = { top: 24, right: 12, bottom: 70, left: 56 };
 const COLORS = { total: "#888780", up: "#2a78d6", down: "#e34948" };
 
-type Props = { bars: Bar[]; selected: number | null; onSelect: (index: number) => void };
+type Props = { bars: Bar[]; unit: Unit; selected: number | null; onSelect: (index: number) => void };
 
-export function Waterfall({ bars, selected, onSelect }: Props) {
+export function Waterfall({ bars, unit, selected, onSelect }: Props) {
   // 세로축 범위: 0부터 그리면 변화가 안 보인다. 가장 낮은 계단보다 조금 아래에서 자른다 (잘렸다고 표시한다)
   const lows = bars.flatMap((b) => (b.kind === "total" ? [b.end] : [b.start, b.end]));
   const highs = bars.flatMap((b) => [b.start, b.end]);
@@ -33,13 +34,13 @@ export function Waterfall({ bars, selected, onSelect }: Props) {
       {ticks.map((t) => (
         <g key={t}>
           <line x1={PAD.left} x2={W - PAD.right} y1={y(t)} y2={y(t)} className="grid" />
-          <text x={PAD.left - 6} y={y(t) + 4} className="tick" textAnchor="end">{t.toLocaleString()}</text>
+          <text x={PAD.left - 6} y={y(t) + 4} className="tick" textAnchor="end">{formatMoney(t, unit)}</text>
         </g>
       ))}
       {yMin > 0 && (
         // 축이 0에서 시작하지 않는다는 표시: 처음과 끝 막대는 실제로 0부터 서 있다
         <text x={PAD.left} y={H - PAD.bottom + 52} className="axis-note">
-          Axis starts at {yMin.toLocaleString()} (USD millions); total bars rise from 0.
+          Axis starts at {formatMoney(yMin, unit)} (statement unit: {unitName(unit)}); total bars rise from 0.
         </text>
       )}
 
@@ -47,7 +48,7 @@ export function Waterfall({ bars, selected, onSelect }: Props) {
         const x = PAD.left + i * slot + (slot - barW) / 2;
         const top = b.kind === "total" ? y(b.end) : y(Math.max(b.start, b.end));
         const bottom = b.kind === "total" ? y(yMin) : y(Math.min(b.start, b.end));
-        const label = b.kind === "total" ? b.value.toLocaleString() : `${b.value > 0 ? "+" : "-"}${Math.abs(b.value).toLocaleString()}`;
+        const label = b.kind === "total" ? formatMoney(b.value, unit) : `${b.value > 0 ? "+" : ""}${formatMoney(b.value, unit)}`;
         const next = bars[i + 1];
         return (
           <g key={i} className={`bar${selected === i ? " selected" : ""}`} onClick={() => onSelect(i)}>
@@ -79,5 +80,9 @@ function short(label: string): string {
     .replace("Interest and other income (expense), net", "Other income")
     .replace("Research, development and engineering", "RD&E")
     .replace("General and administrative", "G&A")
-    .replace("Marketing and selling", "Marketing");
+    .replace("Marketing and selling", "Marketing")
+    .replace("Selling, general, and administrative", "SG&A")
+    .replace("Income tax expense", "Income taxes")
+    .replace("Other income (expense), net", "Other income")
+    .replace("Restructuring charges, net - operating expenses", "Restructuring");
 }
