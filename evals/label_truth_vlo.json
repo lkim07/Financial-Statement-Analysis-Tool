@@ -1,0 +1,31 @@
+{
+  "income_statement": {
+    "Revenues": "net_revenue",
+    "Cost of sales: Cost of materials and other": "cost_component",
+    "Cost of sales: Taxes other than income taxes": "cost_component",
+    "Cost of sales: Operating expenses (excluding depreciation and amortization expense reflected below)": "cost_component",
+    "Cost of sales: Depreciation and amortization expense": "cost_component",
+    "Cost of sales: Total cost of sales": "cost_of_products_sold",
+    "Asset impairment loss": "impairment",
+    "Other operating expenses": "other_operating_expenses",
+    "General and administrative expenses (excluding depreciation and amortization expense reflected below)": "general_admin",
+    "Depreciation and amortization expense": "depreciation_amortization",
+    "Other income, net": "other_income_net",
+    "Interest and debt expense, net of capitalized interest": "interest_expense",
+    "Income before income tax expense": "pretax_income",
+    "Less: Net income (loss) attributable to noncontrolling interests": "noncontrolling_interests",
+    "Net income attributable to Valero Energy Corporation stockholders": "net_income_attributable",
+    "Cost of sales: Earnings per common share": "eps_basic",
+    "Cost of sales: Weighted-average common shares outstanding (in millions)": "shares_basic",
+    "Cost of sales: Earnings per common share – assuming dilution": "eps_diluted",
+    "Cost of sales: Weighted-average common shares outstanding – assuming dilution (in millions)": "shares_diluted"
+  },
+  "cash_flow": {
+    "Depreciation and amortization expense": "depreciation_amortization",
+    "Capital expenditures (excluding variable interest entities (VIEs))": "capital_expenditures",
+    "Net cash used in investing activities": "investing_cash_flow",
+    "Purchases of common stock for treasury": "share_repurchases",
+    "Common stock dividend payments": "dividends_paid",
+    "Net cash used in financing activities": "financing_cash_flow"
+  }
+}

@@ -93,8 +93,8 @@ def remove_document(doc: dict) -> None:
 def build_worker():
     from pipeline import Worker, real_steps
     deps = STATE["deps"]
-    w = Worker(real_steps(deps.embedder, deps.milvus, deps.collection), on_ready=refresh_registry,
-               remover=remove_document, on_removed=refresh_registry)
+    w = Worker(real_steps(deps.embedder, deps.milvus, deps.collection, llm=deps.llm, model=deps.model),
+               on_ready=refresh_registry)
     if orphans := w.start():
         print(f"requeued unfinished uploads: {', '.join(orphans)}")
     return w

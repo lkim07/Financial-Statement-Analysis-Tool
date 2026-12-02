@@ -176,13 +176,18 @@ def find_exhibits(doc: dict, connect=store.connect) -> int | None:
     return page
 
 
-def real_steps(embedder, milvus, collection: str, parser: str = "llamaparse") -> dict:
+
+def real_steps(embedder, milvus, collection: str, parser: str = "llamaparse", llm=None, model=None) -> dict:
     from chunk import chunk_document
     from index import replace_document
     from parse_llamaparse import convert, fetch
     from registry import DATA, parsed_dir
 
     import extract
+    mapper = None
+    if llm is not None:  # 처음 보는 라벨은 LLM에게 묻는다 (검산을 통과해야 받아들인다)
+        from label_map import llm_mapper
+        mapper = llm_mapper(llm, model)
 
     def parsing(doc: dict) -> None:
         if doc.get("exhibit_start_page") is None:  # 업로드한 문서: 첨부 서류가 어디서 시작하는지 찾는다
@@ -213,7 +218,7 @@ def real_steps(embedder, milvus, collection: str, parser: str = "llamaparse") ->
             return  # 프록시(DEF 14A)에는 재무제표가 없다: 숫자 없이 질문만 (대시보드는 10-K만)
         from registry import chunks_path
         chunks = extract.load_chunks(chunks_path(doc, parser))
-        facts, errors, gaps = extract.extract_document(doc["doc_id"], chunks)
+        facts, errors, gaps = extract.extract_document(doc["doc_id"], chunks, mapper)
         if errors:
             # 검산이 틀린 숫자는 저장하지 않는다: 대시보드가 틀린 워터폴을 그리는 것보다 경고가 낫다
             extract.replace_facts(doc["doc_id"], [])
