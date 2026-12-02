@@ -6,6 +6,74 @@ Only choices with real alternatives are recorded here.
 
 ---
 
+## 043. Unknown statement labels are mapped by an LLM and accepted only by checks (Phase 10-1b)
+
+**Context.** The hand-written label dictionary worked for AMAT and Lam but recognized only 3 labels in
+Valero's 10-K. Valero has no gross profit line, splits cost of sales into four lines, reports impairment
+and depreciation as separate operating lines, and has noncontrolling interests. Hand-adding synonyms for
+every new company does not scale.
+
+**Decision.**
+- Statements are found by content signatures (revenue, net income, per share, shares; operating activities,
+  capex, net income), judged per page together with the pages the table continues onto, until the table's
+  last line (shares / cash at end of period) appears.
+- Labels in the hand dictionary are used first. For the rest, the LLM answers only "which canonical key is
+  this label, or none". It never reads or produces numbers; code reads the values from the table.
+- A proposal is screened before it is tried: the key must exist for that statement, the label must contain
+  a word typical of the key (`KEY_HINTS`), and one key may take only one label (except cost components).
+- The screened mapping is accepted only if all income statement checks, the cross-statement net income
+  check, and the coverage check pass. Accepted mappings are saved to `data/label_map.json` and reused
+  without the LLM; nothing is saved when a mapping is rejected.
+- Signs of tax, interest, and noncontrolling interests are decided by arithmetic, not by label.
+- Checks were generalized: operating income = revenue - cost of revenue - each operating expense line;
+  cost of revenue = sum of its components; attributable net income = net income - noncontrolling interests.
+  These hold for AMAT, Lam, and Valero.
+- Capital expenditures for Valero use the company's own capex line only (excluding VIE capex and
+  turnaround costs).
+
+**Why the keyword guard.** Checks cannot see which line a number went into: swapping G&A and other
+operating expenses passes the operating income check because both are subtracted. The experiment
+confirmed it (checks OK, guard rejected 2).
+
+**Experiment (Valero FY2025).** LLM vs hand truth: 25/25 mapped labels and 56/56 "no key" labels correct;
+guard rejected 0; checks and coverage passed. Limits: one document, and both the prompt and the truth
+were written after looking at this document, so this shows the pipeline works, not that the LLM
+generalizes. A fair test needs a fixed prompt and an unseen company (planned for 10-4).
+
+**Risks.** The cash flow statement has no sum check. A wrong but plausible row (e.g. the excise tax on
+buybacks, -28, instead of the buybacks, -2,598) passes the guard, uniqueness, and coverage. Mitigation
+for later: magnitude checks against the financing total, and review of new entries in `label_map.json`.
+
+---
+
+## 042. Metrics are computed by code, with their period and inputs attached (Phase 10-1)
+
+**Context.** Phase 10 compares companies. An agent that answers "which company is more profitable" needs
+numbers that mean the same thing across companies. LLMs are unreliable at arithmetic and at noticing that
+two numbers cover different periods.
+
+**Decision.**
+- A metrics layer (`backend/numbers/metrics.py`) computes every ratio from the facts table. The LLM never
+  computes a metric; it only reads metrics returned by tools.
+- Each metric carries its value, unit, company, document, fiscal year, period end date, and the input facts
+  (with page and chunk) it was computed from, so every number can be traced back to the PDF.
+- A metric that cannot be computed is `None` with a reason: `not_reported` (e.g. R&D for a refiner) or
+  `not_meaningful` (e.g. growth from a loss). It is never treated as zero.
+- When a definition is approximated, the metric carries a note (e.g. gross margin computed as revenue minus
+  reported cost of revenue when there is no gross profit line).
+- Net margin and EPS use net income attributable to the company's stockholders when it is reported.
+- `compare_periods` warns when fiscal years end more than 3 months apart: ratios are still comparable,
+  growth rates cover different months.
+
+**Alternatives.** Let the LLM compute ratios from raw facts (rejected: unverifiable arithmetic, silent
+period mismatch). Store precomputed metrics in the database (rejected for now: they are cheap to compute
+and would go stale when extraction changes).
+
+**Consequences.** Comparison answers are only as good as the facts table; the period policy (TTM from
+10-Qs, fiscal year with end date as fallback) comes in 10-6.
+
+---
+
 ## 041 Proxy statements can be uploaded
 
 Date: 2026-12-01
