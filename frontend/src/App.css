@@ -72,6 +72,7 @@ button { font: inherit; cursor: pointer; }
 .kpi-change.down { color: #cf222e; }
 .dashboard h2 { font-size: 1rem; margin: 20px 0 4px; }
 
+.waterfall-scroll { overflow-x: auto; }
 .waterfall { width: 100%; height: auto; }
 .waterfall .grid { stroke: rgba(136, 135, 128, 0.25); }
 .waterfall .tick { font-size: 11px; fill: #656d76; }
