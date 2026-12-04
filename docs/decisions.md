@@ -6,6 +6,30 @@ Only choices with real alternatives are recorded here.
 
 ---
 
+## 044. Agent tools: few, narrow, and never raising (Phase 10-2)
+
+**Context.** The comparison agent (10-3) answers by calling tools. Tool design decides most of the
+agent's quality: what the LLM can ask for, what it sees, and how it recovers from mistakes.
+
+**Decision.**
+- Five tools in `backend/agent/tools.py`: `list_companies`, `get_metrics`, `compare_metrics`,
+  `explain_change`, `search_filing`. Few tools, because selection accuracy drops as tools are added
+  (measured in 10-4).
+- Tools return computed metrics and bridges, never raw facts, so the LLM reads numbers instead of
+  recomputing them (decision 042). Every number carries doc_id, page, and chunk_id for highlighting.
+- Inputs are narrowed by strict JSON schemas: company ids are an enum of the companies registered now,
+  metric names an enum of the 13 definitions. The code checks them again.
+- `call_tool` never raises. Errors come back as data with a hint to fix the call (known companies,
+  known metrics, available fiscal years), so the loop can continue and the LLM can retry.
+- A missing value is returned as null with its reason, not dropped, so the LLM does not fill it from memory.
+- `compare_metrics` exists, although `get_metrics` per company gives the same numbers, so the fiscal
+  period warning is always attached to comparisons. It reports the mismatch; aligning periods (TTM) is 10-6.
+- Data access is injected through a `Context` (documents, facts loader, search), so tools are tested
+  without an LLM, Milvus, or the database. The company boundary (decisions 033/036) holds because a tool
+  can only see companies in the context.
+
+---
+
 ## 043. Unknown statement labels are mapped by an LLM and accepted only by checks (Phase 10-1b)
 
 **Context.** The hand-written label dictionary worked for AMAT and Lam but recognized only 3 labels in
