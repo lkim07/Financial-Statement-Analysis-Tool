@@ -6,6 +6,43 @@ Only choices with real alternatives are recorded here.
 
 ---
 
+## 045. Agent loop: bounded steps, tools off at the limit, answers checked by code (Phase 10-3)
+
+**Context.** The comparison agent calls tools in a loop until it answers. Without limits it can loop
+(e.g. searching again and again), and without checks its answer can contain numbers or citations that
+no tool returned.
+
+**Decision.**
+- `backend/agent/loop.py` runs: LLM with tools -> execute calls -> send results back -> repeat until the
+  LLM answers. Conversation state is kept by the API (`previous_response_id`); each turn sends only the
+  new tool results.
+- Three stops: at most 6 tool steps (predictable cost), an identical repeated call is not executed again
+  (the most common loop), and a 60-second budget as a last resort. At a stop, tools are turned off
+  (`tool_choice="none"`) and the model answers from the results it has; the answer is marked partial even
+  if the model says answered.
+- The final answer is structured (status, sentences with citations and an inferred flag, missing), like
+  the RAG answers (Phase 7).
+- Code checks every answer:
+  - citations must be chunk ids (or a document's `period_source`) that some tool returned;
+  - every number must appear in a tool result, rounded to the digits written ("$1.1 billion" matches
+    1,131 millions), including numbers in retrieved text;
+  - numbers in inferred sentences may also be one step computed from two tool numbers (difference,
+    sum, ratio, percent, change). Inferred sentences are not exempt from checking.
+- Values that are not reported cite the statement that has no such line (`checked`); fiscal year end
+  dates cite the document (`<doc_id>:document`), so the model never needs to invent a chunk id.
+- The loop returns a trace (step, tool, arguments, time, repeated, error) for the UI and for evaluation.
+
+**Observed (first runs).** Tool choice matched expectations (compare_metrics once; explain_change then
+search_filing for "why"). The first number check produced false alarms (text numbers, rounding, dates);
+the model invented a chunk id when a fact (period end) had no citable source. Both fixed and covered by
+tests. Status is not stable across runs (partial vs answered for a comparison with a missing value).
+
+**Limits.** The one-step derivation check gets permissive as tool results grow (more pairs, more chance
+matches), so it catches clearly invented numbers, it does not prove a calculation. A stricter option is
+to have the model return each calculation as an expression that code evaluates.
+
+---
+
 ## 044. Agent tools: few, narrow, and never raising (Phase 10-2)
 
 **Context.** The comparison agent (10-3) answers by calling tools. Tool design decides most of the
