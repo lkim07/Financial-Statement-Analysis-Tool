@@ -40,6 +40,8 @@ class Sentence(BaseModel):
 
 class AgentAnswer(BaseModel):
     status: Literal["answered", "partial", "no_evidence"]
+    unavailable: list[str] = Field(description="Companies, metrics or periods the user asked about that the tools "
+                                               "do not have (exactly as the user named them). Empty if none.")
     sentences: list[Sentence]
     missing: str = Field(description="For partial or no_evidence: what is missing. Empty if answered.")
 
@@ -54,6 +56,13 @@ Rules:
   For fiscal year end dates, cite the company's `period_source`.
 - A value of null comes with a reason. Say it plainly (e.g. "Valero does not report R&D"); never fill it in.
   For not_reported, cite the `checked` chunks (the statement that has no such line).
+- If asked for a metric the tools do not define, you may compute it ONLY from tool numbers: mark the
+  sentence inferred, show the calculation, and say it is not a reported figure. If the inputs are not in the
+  tools (e.g. balance sheet items), say so instead of estimating.
+- Answer only about the companies the user named. Never answer about a different company in place of one
+  that is not available, even a similar one: list the missing company in `unavailable` instead.
+- When you say a company or a metric is not available here, cite "registry" (the list of companies and
+  metrics this system has).
 - When comparing companies, use compare_metrics. If it returns a period_warning, state it in the answer.
 - Say which fiscal year each figure is for.
 - For "why" questions: explain_change gives HOW MUCH each line contributed; search_filing gives management's
@@ -118,13 +127,20 @@ def run_agent(question: str, ctx: Context, llm, model: str, max_steps: int = MAX
 
     answer: AgentAnswer | None = response.output_parsed
     if answer is None:  # 모델이 형식을 지키지 못했다 (거절 등)
-        answer = AgentAnswer(status="no_evidence", sentences=[], missing="the model returned no structured answer")
+        answer = AgentAnswer(status="no_evidence", unavailable=[], sentences=[],
+                             missing="the model returned no structured answer")
     if stopped and answer.status == "answered":
         answer.status = "partial"  # 다 못 봤다: 스스로 answered라고 해도 믿지 않는다
         answer.missing = answer.missing or stopped
+    if answer.unavailable and answer.status == "answered":
+        answer.status = "partial"  # 물은 것의 일부가 이 시스템에 없다: 답은 부분일 수밖에 없다
+        answer.missing = answer.missing or f"not available here: {', '.join(answer.unavailable)}"
+    notes = [n for n in [period_note(results, answer)] if n]
     return {
         "question": question,
         "status": answer.status,
+        "notes": notes,
+        "unavailable": answer.unavailable,
         "missing": answer.missing,
         "sentences": [s.model_dump() for s in answer.sentences],
         "stopped": stopped,
@@ -165,8 +181,11 @@ def walk(value, unit: str | None = None):
             yield from walk(v, unit)
 
 
+REGISTRY = "registry"  # '이 시스템에 무엇이 있나'의 출처. 도구 목록과 회사 열거형으로 LLM이 늘 알고 있다
+
+
 def known_chunks(results: list[dict]) -> set[str]:
-    return {v for r in results for k, v, _ in walk(r) if k in ("chunk_id", "period_source") and v}
+    return {v for r in results for k, v, _ in walk(r) if k in ("chunk_id", "period_source") and v} | {REGISTRY}
 
 
 def check_citations(answer: AgentAnswer, results: list[dict]) -> list[str]:
@@ -183,7 +202,8 @@ NUMBER = re.compile(r"(?<![\w.])\(?-?\$?\s?(\d[\d,]*(?:\.\d+)?)\)?\s*(%|percent|
                     re.IGNORECASE)
 MULTIPLIER = {"billion": 1e9, "b": 1e9, "million": 1e6, "m": 1e6, "thousand": 1e3, "k": 1e3}
 DATE = re.compile(r"\b(January|February|March|April|May|June|July|August|September|October|November|December)"
-                  r"\s+\d{1,2},?\s+\d{4}\b", re.IGNORECASE)
+                  r"\s+\d{1,2},?\s+\d{4}\b|\b\d{4}-\d{2}-\d{2}\b", re.IGNORECASE)  # 'June 29, 2025', '2025-06-29'
+FORM = re.compile(r"\b(?:10|8|20|40)-[KQF]\b|\bDEF\s+14A\b", re.IGNORECASE)  # '10-K'의 10은 숫자가 아니다
 TEXT_SCALE = re.compile(r"\b(millions|thousands|billions)\b", re.IGNORECASE)
 
 
@@ -194,7 +214,7 @@ def numbers_in(text: str) -> list[tuple[str, float, float]]:
     연도, 날짜('June 29, 2025'), 작은 정수(순서, '3 months')는 검사하지 않는다.
     """
     out = []
-    for m in NUMBER.finditer(DATE.sub(" ", text)):
+    for m in NUMBER.finditer(FORM.sub(" ", DATE.sub(" ", text))):
         raw, suffix = m.group(1).rstrip(","), (m.group(2) or "").lower()
         value = float(raw.replace(",", ""))
         if not suffix and "." not in raw and "," not in raw and (1990 <= value <= 2100 or value < 10):
@@ -213,11 +233,13 @@ def known_values(results: list[dict]) -> list[float]:
     """
     values = []
     for r in results:
+        for hit in r.get("results", []):  # 검색 결과: 단위는 제목에, 숫자는 본문에 있을 때가 많다 -> 함께 본다
+            found = TEXT_SCALE.search(f"{hit.get('heading') or ''} {hit.get('text') or ''}")
+            scale = MULTIPLIER.get(found.group(1).lower().rstrip("s"), 1) if found else 1
+            for field in ("heading", "text"):
+                values += [x for _, n, _ in numbers_in(hit.get(field) or "") for x in (n, n * scale)]
         for k, v, unit in walk(r):
-            if k in ("text", "heading") and isinstance(v, str):
-                found = TEXT_SCALE.search(v)
-                scale = MULTIPLIER.get(found.group(1).lower().rstrip("s"), 1) if found else 1
-                values += [x for _, n, _ in numbers_in(v) for x in (n, n * scale)]
+            if k in ("text", "heading"):
                 continue
             if isinstance(v, bool) or not isinstance(v, (int, float)) or k in ("page", "fiscal_year", "prior_year"):
                 continue
@@ -225,18 +247,63 @@ def known_values(results: list[dict]) -> list[float]:
     return values
 
 
+def derivable(value: float, step: float, known: list[float], limit: int = 400) -> bool:
+    """도구 숫자 두 개로 한 번 계산해서 나오는 숫자인가: 차이, 합, 평균, 비율(배), 퍼센트, 변화율.
+
+    추론 문장의 '27.2%p 높다'(29.2 - 2.0)나 '12배'(24.7 / 1.9)는 도구 결과에 그대로는 없지만 정직한 계산이다.
+    도구 숫자로 만들 수 없는 숫자는 계산이 아니라 기억(또는 착오)에서 나온 것이다.
+    """
+    pool = sorted({round(k, 6) for k in known if k})[:limit]  # 너무 많으면 앞에서 자른다 (작은 숫자 위주: 비율, %)
+    close = lambda x: abs(abs(x) - value) <= step / 2 + 1e-9 * max(value, 1)  # noqa: E731
+    for i, a in enumerate(pool):
+        for b in pool[i + 1:]:
+            if close(a - b) or close(a + b) or close((a + b) / 2) or close(b / a) or close(a / b) or close(a / b * 100) \
+                    or close(b / a * 100) or close((b - a) / a * 100) or close((a - b) / b * 100):
+                return True
+    return False
+
+
 def check_numbers(answer: AgentAnswer, results: list[dict]) -> list[str]:
-    """추론이 아닌 문장의 숫자는 도구 결과에 있어야 한다. 없으면 LLM이 계산했거나 기억에서 꺼낸 것이다."""
+    """문장의 숫자는 도구 결과에 있어야 한다. 없으면 LLM이 계산했거나 기억에서 꺼낸 것이다.
+
+    추론(inferred) 문장은 한 단계 더 허용한다: 도구 숫자 두 개로 계산한 숫자 (derivable).
+    표시만 inferred로 하고 검사를 피하는 길을 막는다: 추론 문장도 숫자는 검사한다.
+    """
     known = known_values(results)
     problems = []
     for i, s in enumerate(answer.sentences, start=1):
-        if s.inferred:
-            continue  # 스스로 계산했다고 밝힌 문장: 화면에 'inferred'로 보인다
         for shown, value, step in numbers_in(s.text):
-            # 적힌 자릿수까지 반올림해서 같으면 같은 숫자다: 1,131 백만 = '$1.1 billion'
-            if not any(abs(value - k) <= step / 2 + 1e-9 * max(k, 1) for k in known):
-                problems.append(f"sentence {i}: {shown} is not in any tool result")
+            if any(abs(value - k) <= step / 2 + 1e-9 * max(k, 1) for k in known):
+                continue  # 적힌 자릿수까지 반올림해서 같다: 1,131 백만 = '$1.1 billion'
+            if s.inferred and derivable(value, step, known):
+                continue
+            kind = "cannot be computed from tool results" if s.inferred else "is not in any tool result"
+            problems.append(f"sentence {i}: {shown} {kind}")
     return problems
+
+
+def period_note(results: list[dict], answer: AgentAnswer) -> str | None:
+    """여러 회사의 숫자를 썼는데 결산일이 3개월 넘게 어긋나고, 답이 그걸 말하지 않았으면 코드가 붙이는 경고.
+
+    compare_metrics는 이 경고를 결과에 넣어 준다. 그런데 LLM이 get_metrics를 회사마다 따로 부르면(평가 c04)
+    경고가 없다. 도구 설명을 더 세게 쓰는 것(프롬프트)은 확률을 낮출 뿐이라, 꼭 지켜야 하는 것은 코드가 지킨다.
+    """
+    from metrics import OFFSET_WARN_MONTHS, months_between
+
+    ends = {}
+    for r in results:
+        for block in r.get("companies", []) if "companies" in r and "metrics" not in r else [r]:
+            if isinstance(block, dict) and block.get("period_end") and block.get("metrics") is not None:
+                ends[block["company_id"]] = block["period_end"]
+    if len(ends) < 2:
+        return None
+    offset = max(months_between(a, b) for a in ends.values() for b in ends.values())
+    text = " ".join(s.text for s in answer.sentences).lower()
+    if offset <= OFFSET_WARN_MONTHS or "month" in text:
+        return None
+    listed = ", ".join(f"{c} ends {d}" for c, d in sorted(ends.items()))
+    return (f"Fiscal years end up to {offset} months apart ({listed}). Ratios are comparable; "
+            "growth rates cover different months.")
 
 
 # --- 실제 연결 (서버와 CLI) ------------------------------------------------------------------------
@@ -302,6 +369,8 @@ def main() -> None:
         print(f"- {s['text']}{' (inferred)' if s['inferred'] else ''}  {s['citations']}")
     if out["missing"]:
         print(f"missing: {out['missing']}")
+    for n in out["notes"]:
+        print(f"note: {n}")
     print("checks:", "OK" if not out["problems"] else out["problems"])
 
 

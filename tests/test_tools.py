@@ -86,8 +86,8 @@ def test_missing_value_is_returned_with_its_reason_not_dropped(ctx):
 def test_bad_inputs_come_back_as_errors_with_hints(ctx):
     out = call_tool(ctx, "get_metrics", {"company_id": "amat", "metrics": ["revenue"], "fiscal_year": None})
     assert out["error"] == "unknown company 'amat'" and out["known_companies"] == ["lrcx", "mpc", "vlo"]
-    out = call_tool(ctx, "get_metrics", {"company_id": "vlo", "metrics": ["ebitda"], "fiscal_year": None})
-    assert "ebitda" in out["error"] and "free_cash_flow" in out["known_metrics"]
+    out = call_tool(ctx, "get_metrics", {"company_id": "vlo", "metrics": ["pe_ratio"], "fiscal_year": None})
+    assert "pe_ratio" in out["error"] and "free_cash_flow" in out["known_metrics"]
     out = call_tool(ctx, "get_metrics", {"company_id": "vlo", "metrics": ["revenue"], "fiscal_year": 2019})
     assert "FY2019" in out["error"] and out["available_fiscal_years"] == [2025]
     out = call_tool(ctx, "get_metrics", {"company_id": "mpc", "metrics": ["revenue"], "fiscal_year": None})
@@ -150,3 +150,14 @@ def test_call_tool_never_raises(ctx):
     assert "not valid JSON" in call_tool(ctx, "get_metrics", "{company_id: vlo")["error"]
     assert "missing argument" in call_tool(ctx, "get_metrics", {"company_id": "vlo"})["error"]
     json.dumps(call_tool(ctx, "explain_change", {"company_id": "lrcx", "fiscal_year": None}))  # 결과는 JSON이 된다
+
+
+def test_ebitda_is_computed_by_code_and_labeled(ctx):
+    """평가 t03: LLM이 검색 4번으로 EBITDA를 조합했다. 이제 도구가 계산하고 '보고된 숫자가 아님'을 붙인다."""
+    out = call_tool(ctx, "compare_metrics", {"company_ids": ["vlo", "lrcx"], "metrics": ["ebitda", "ebitda_margin"]})
+    vlo_m, lam_m = by_name(out["companies"][0]), by_name(out["companies"][1])
+    assert vlo_m["ebitda"]["value"] == (3181 + 3158) * 1e6  # 현금흐름표의 감가상각 (원가 안의 것 포함)
+    assert lam_m["ebitda"]["value"] == (5900968 + 386277) * 1e3
+    assert lam_m["ebitda_margin"]["value"] == round((5900968 + 386277) / 18435591 * 100, 1)
+    assert "not reported" in vlo_m["ebitda"]["note"]
+    assert {s["item"] for s in vlo_m["ebitda"]["sources"]} == {"operating_income", "depreciation_amortization"}

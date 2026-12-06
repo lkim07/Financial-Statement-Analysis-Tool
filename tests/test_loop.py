@@ -40,8 +40,8 @@ def call(name, args, call_id):
     return SimpleNamespace(type="function_call", name=name, arguments=json.dumps(args), call_id=call_id)
 
 
-def say(*sentences, status="answered", missing=""):
-    answer = AgentAnswer(status=status, missing=missing,
+def say(*sentences, status="answered", missing="", unavailable=()):
+    answer = AgentAnswer(status=status, missing=missing, unavailable=list(unavailable),
                          sentences=[Sentence(text=t, citations=c, inferred=i) for t, c, i in sentences])
     return SimpleNamespace(type="message"), answer
 
@@ -121,10 +121,14 @@ def test_number_not_in_tool_results_is_flagged(ctx):
         [call("compare_metrics", COMPARE, "c")],
         say(("Valero's net margin was 1.9% on revenue of $122.69 billion.", [VLO_IS], False),  # 단위를 바꿔 적음: OK
             ("Lam's net margin was 31.2%.", [LAM_IS], False),  # 도구는 29.1이라고 했다
-            ("Lam's margin is 27.2 points higher.", [LAM_IS, VLO_IS], True)),  # 스스로 계산했다고 밝힘: 검사 안 함
+            ("Lam's margin is 27.2 points higher.", [LAM_IS, VLO_IS], True),  # 29.1 - 1.9: 계산할 수 있다
+            ("Lam's margin is about 15 times Valero's.", [LAM_IS, VLO_IS], True),  # 29.1 / 1.9 = 15.3
+            ("Lam is 3.0 times bigger by margin and earns 45.6% more.", [LAM_IS], True)),  # 둘 다 못 만든다
     ])
     out = run_agent("Compare margins", ctx, llm, "m")
-    assert out["problems"] == ["sentence 2: 31.2% is not in any tool result"]
+    assert out["problems"] == ["sentence 2: 31.2% is not in any tool result",
+                               "sentence 5: 3.0 cannot be computed from tool results",
+                               "sentence 5: 45.6% cannot be computed from tool results"]
 
 
 def test_citation_must_come_from_a_tool_result(ctx):
@@ -182,3 +186,52 @@ def test_not_reported_and_period_end_are_citable(ctx):
     assert out["problems"] == []
     vlo_block = json.loads(llm.requests[1]["input"][0]["output"])["companies"][1]
     assert vlo_block["metrics"][0]["checked"][0]["chunk_id"].startswith("vlo-10k-fy2025:")
+
+
+def test_eval_failures_from_the_first_run(ctx):
+    """평가 첫 실행의 실패들: ISO 날짜를 숫자로 읽음(c02), '없다'는 문장에 인용할 곳이 없음(t02),
+    get_metrics를 회사마다 불러서 기간 경고를 놓침(c04)."""
+    gm = lambda c, i: call("get_metrics", {"company_id": c, "metrics": ["net_margin"], "fiscal_year": None}, i)  # noqa: E731
+    llm = FakeLLM([
+        [gm("lrcx", "a"), gm("vlo", "b")],
+        say(("Lam's net margin was 29.1% (FY ended 2025-06-29), Valero's 1.9% (2025-12-31).", [LAM_IS, VLO_IS], False),
+            ("Marathon Petroleum is not available here.", ["registry"], False)),
+    ])
+    out = run_agent("Compare Lam, Valero and Marathon", ctx, llm, "m")
+    assert out["problems"] == []
+    assert len(out["notes"]) == 1 and "6 months apart" in out["notes"][0]
+
+
+def test_no_period_note_when_the_answer_already_says_it(ctx):
+    llm = FakeLLM([
+        [call("compare_metrics", COMPARE, "a")],
+        say(("Lam 29.1%, Valero 1.9%; their fiscal years end six months apart.", [LAM_IS, VLO_IS], False)),
+    ])
+    assert run_agent("?", ctx, llm, "m")["notes"] == []
+
+
+def test_eval_failures_from_the_second_run(ctx):
+    """2차 평가: '10-K'의 10을 숫자로 읽음(t03), 검색한 표의 단위가 제목에만 있음(t05), 평균은 계산으로 인정."""
+    hit = {"doc_id": "vlo-10k-fy2025", "page": 79, "chunk_id": "vlo:c0237",
+           "heading": "(millions of dollars)", "text": "| Total Valero stockholders' equity | 23,725 | 24,512 |"}
+    ctx.search, original = (lambda c, q, k: [hit]), ctx.search
+    try:
+        llm = FakeLLM([
+            [call("search_filing", {"company_id": "vlo", "query": "equity"}, "a")],
+            say(("Equity was $23,725 million at the end of 2025, per the 10-K.", ["vlo:c0237"], False),
+                ("Average equity was $24,118.5 million.", ["vlo:c0237"], True)),
+        ])
+        out = run_agent("ROE?", ctx, llm, "m")
+    finally:
+        ctx.search = original
+    assert out["problems"] == []
+
+
+def test_unavailable_company_makes_the_answer_partial(ctx):
+    llm = FakeLLM([
+        [call("get_metrics", {"company_id": "vlo", "metrics": ["net_margin"], "fiscal_year": None}, "a")],
+        say(("Valero's net margin was 1.9%.", [VLO_IS], False), unavailable=["Marathon Petroleum"]),
+    ])
+    out = run_agent("Compare Valero and Marathon", ctx, llm, "m")
+    assert out["status"] == "partial" and out["unavailable"] == ["Marathon Petroleum"]
+    assert out["missing"] == "not available here: Marathon Petroleum"

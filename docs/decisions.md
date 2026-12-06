@@ -6,6 +6,49 @@ Only choices with real alternatives are recorded here.
 
 ---
 
+## 046. Agent evaluation: tool choice, answer correctness, stability (Phase 10-4)
+
+**Context.** The agent's answers depend on choices the model makes (which tools, what status, what to
+compute). Tests with a fake LLM check the loop's rules, not those choices.
+
+**Decision.**
+- `evals/agent_questions.jsonl`: 16 questions in four kinds (single company, comparison, why, traps).
+  Each has required/forbidden tools, gold numbers (matched with rounding), phrases the answer must
+  contain, and allowed statuses.
+- `evals/eval_agent.py validate` checks the gold numbers against the tools themselves (no LLM) before
+  any run, so a wrong gold answer cannot pass silently. `run --repeat N` scores correctness, tool choice
+  and code checks per run, and reports questions whose status or tool set varies across runs.
+  `show` prints the failed runs (answer, citations, problems, trace).
+- When the model picks the wrong tool but the result must still be safe, code fixes the result
+  (e.g. a period warning when metrics were fetched per company) and the eval still counts the
+  wrong tool choice.
+
+**What the runs found and what changed.**
+- Two failures were bugs in our number check (ISO dates, "10-K", units only in a table heading), not
+  model errors.
+- The model computed EBITDA from searched text in 4-5 steps. Users ask for it, so EBITDA and EBITDA
+  margin became metrics computed by code, labeled "not reported" (1 step since). Other undefined metrics
+  are allowed only from tool numbers, labeled inferred, with the calculation and a "not reported" note.
+- The model answered about Valero when asked about Marathon (not registered), with correct Valero numbers,
+  so number and citation checks passed. Fixed with an instruction (worded generally, without eval names)
+  and an `unavailable` field that code turns into a partial status. 0 of 5 runs substituted after the
+  fix; that bounds the rate only loosely.
+- Gold answers changed twice after seeing results: t03 (EBITDA became a defined metric) and t05 (the
+  gold contradicted the policy already chosen: search can reach the balance sheet). Changing gold
+  because an answer looks plausible is not allowed; each change must follow a decision made separately.
+
+**Results.** First run 0.956 correct (15 questions × 3). Final run 1.0 correct, 1.0 tool choice,
+1.0 code checks (16 × 3); only t05 varied in status, between two allowed outcomes. The questions were
+also used to find and fix failures, so this is a score on a tuned set; a held-out set (new questions
+or an unseen company, written after the prompt is frozen) is needed to estimate real accuracy.
+Results from different question sets are not directly comparable.
+
+**Limits.** 16 questions on 3 companies; prompt and gold were written by the same people who saw the
+data. A company-name check against a list of public companies (e.g. SEC tickers) would catch
+substitutions in code; it is in the backlog.
+
+---
+
 ## 045. Agent loop: bounded steps, tools off at the limit, answers checked by code (Phase 10-3)
 
 **Context.** The comparison agent calls tools in a loop until it answers. Without limits it can loop

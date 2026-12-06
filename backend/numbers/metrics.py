@@ -25,6 +25,9 @@ DEFINITIONS = {
     "gross_margin": ("percent", "Gross profit / revenue (revenue minus cost of revenue when no gross profit line)"),
     "operating_margin": ("percent", "Operating income / revenue"),
     "net_margin": ("percent", "Net income attributable to shareholders / revenue"),
+    "ebitda": ("USD", "Operating income plus depreciation and amortization (from the cash flow statement). "
+                      "Not a GAAP measure: computed here, not reported; a company's own adjusted EBITDA may differ"),
+    "ebitda_margin": ("percent", "EBITDA / revenue"),
     "rd_intensity": ("percent", "Research and development expense / revenue"),
     "effective_tax_rate": ("percent", "Income tax expense / income before taxes"),
     "eps_diluted": ("USD_per_share", "Diluted earnings per share"),
@@ -104,6 +107,15 @@ def company_metrics(facts: list[dict], doc: dict, year: int | None = None) -> di
 
     op = fx.get("operating_income", year)
     put("operating_margin", rev and op and _pct(op["value"], rev["value"]), [op, rev])
+
+    # EBITDA: 10-K에 보고되지 않는 지표 (non-GAAP). 사용자가 자주 묻는다 (평가 t03): LLM이 검색으로 조합하게
+    # 두지 않고 코드가 계산한다. 감가상각은 현금흐름표 줄: 정유사처럼 원가 안에 나눠 적은 회사도 합계가 있다
+    da = fx.get("depreciation_amortization", year, "cash_flow")
+    note = "computed as operating income plus depreciation and amortization; not reported in the 10-K"
+    ebitda = to_usd(op["value"], op["unit"]) + to_usd(da["value"], da["unit"]) if op and da else None
+    put("ebitda", ebitda, [op, da], note=note if ebitda is not None else None)
+    put("ebitda_margin", _pct(ebitda, R) if ebitda is not None and R else None, [op, da, rev],
+        note=note if ebitda is not None else None)
 
     # 주주 몫 순이익: 소수지분이 있는 회사는 attributable 줄을 쓴다 (Valero)
     ni = fx.get("net_income_attributable", year) or fx.get("net_income", year)
