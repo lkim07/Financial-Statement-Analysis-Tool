@@ -235,3 +235,18 @@ def test_unavailable_company_makes_the_answer_partial(ctx):
     out = run_agent("Compare Valero and Marathon", ctx, llm, "m")
     assert out["status"] == "partial" and out["unavailable"] == ["Marathon Petroleum"]
     assert out["missing"] == "not available here: Marathon Petroleum"
+
+
+def test_progress_events_for_the_live_timeline(ctx):
+    events = []
+    llm = FakeLLM([
+        [call("explain_change", {"company_id": "vlo", "fiscal_year": None}, "a"),
+         call("search_filing", {"company_id": "vlo", "query": "why"}, "b")],
+        say(("Valero's net income fell by 422.", [VLO_IS], False)),
+    ])
+    out = run_agent("Why?", ctx, llm, "m", on_event=events.append)
+    assert [(e["type"], e.get("tool")) for e in events] == [
+        ("thinking", None), ("tool_started", "explain_change"), ("tool_done", "explain_change"),
+        ("tool_started", "search_filing"), ("tool_done", "search_filing"), ("thinking", None)]
+    assert events[2]["step"] == 1 and events[2]["error"] is None and "ms" in events[2]
+    assert [t["step"] for t in out["trace"]] == [1, 1]  # 한 턴에 같이 부른 도구는 같은 단계

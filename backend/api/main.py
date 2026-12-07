@@ -24,6 +24,7 @@ from pydantic import BaseModel, Field
 ROOT = Path(__file__).resolve().parents[1]
 sys.path[:0] = [str(Path(__file__).resolve().parent), str(ROOT / "rag"), str(ROOT / "ingest"), str(ROOT / "numbers")]
 import uploads  # noqa: E402
+import compare  # noqa: E402
 from service import Deps, ask, report_summary  # noqa: E402
 
 COLLECTION = os.environ.get("COLLECTION", "docs_v3")
@@ -107,6 +108,8 @@ async def lifespan(app: FastAPI):
     if uploads.WORKER["worker"] is None:  # 테스트는 가짜 워커를 미리 넣어 둔다
         uploads.WORKER["worker"] = build_worker()
         uploads.WORKER["on_change"] = refresh_registry
+        if compare.STATE["run_agent"] is None:  # 테스트는 가짜를 미리 넣어 둔다
+            compare.configure(lambda: STATE["deps"])
     yield
     for pdf in STATE["deps"].pdfs.values():
         pdf.close()
@@ -114,6 +117,7 @@ async def lifespan(app: FastAPI):
 
 app = FastAPI(title="Evidence-Based Financial Report Analyst", lifespan=lifespan)
 app.include_router(uploads.router)
+app.include_router(compare.router)
 app.add_middleware(CORSMiddleware, allow_origins=["http://localhost:3000", "http://localhost:5173"],
                    allow_methods=["*"], allow_headers=["*"])
 

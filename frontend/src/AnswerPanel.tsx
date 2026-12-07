@@ -65,7 +65,7 @@ function chipText(source: Source): string {
 }
 
 export function AnswerPanel({ companyId, companyName, loading, error, answer, selected, onAsk, onSelect }: Props) {
-  const [question, setQuestion] = useState(answer?.question ?? EXAMPLES[0]);
+  const [question, setQuestion] = useState(answer?.question ?? "");
   const [history, setHistory] = useState(() => loadHistory(companyId));
   const [copied, setCopied] = useState(false);
 
@@ -117,11 +117,17 @@ export function AnswerPanel({ companyId, companyName, loading, error, answer, se
       >
         <label className="hint">Questions go to the <strong>{companyName}</strong> folder only.</label>
         <textarea value={question} onChange={(e) => setQuestion(e.target.value)} rows={3}
+                  placeholder={EXAMPLES[0]}
                   onKeyDown={(e) => {
                     // Ctrl+Enter(맥은 Cmd+Enter)로 보낸다. Enter만 누르면 줄바꿈
                     if (e.key === "Enter" && (e.ctrlKey || e.metaKey) && !loading) {
                       e.preventDefault();
                       submit(question);
+                    }
+                    // 빈 칸에서 Tab이나 →: 회색 예시 문장을 그대로 쓴다
+                    if (!question && (e.key === "Tab" || e.key === "ArrowRight")) {
+                      e.preventDefault();
+                      setQuestion(EXAMPLES[0]);
                     }
                   }} />
         <button type="submit" disabled={loading} title="Ctrl+Enter">

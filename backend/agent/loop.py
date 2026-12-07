@@ -78,7 +78,12 @@ FINISH = ("Stop calling tools. Answer now with ONLY the tool results above. "
 # --- 루프 -------------------------------------------------------------------------------------
 
 def run_agent(question: str, ctx: Context, llm, model: str, max_steps: int = MAX_STEPS,
-              time_budget: float = TIME_BUDGET, clock=time.monotonic) -> dict:
+              time_budget: float = TIME_BUDGET, clock=time.monotonic, on_event=None) -> dict:
+    """on_event(dict): 진행 상황을 그때그때 알린다 (화면의 실시간 타임라인, Phase 10-5).
+
+    알리는 것은 진행 단계뿐이다. 답의 글자는 흘려보내지 않는다: 답은 코드 검사를 마친 뒤에 한 번에 보인다.
+    """
+    emit = on_event or (lambda event: None)
     tools = tool_schemas(ctx)
     start = clock()
     trace: list[dict] = []
@@ -87,6 +92,7 @@ def run_agent(question: str, ctx: Context, llm, model: str, max_steps: int = MAX
     stopped = None
 
     # 대화 상태는 OpenAI 서버가 기억한다 (previous_response_id): 매번 새로 생긴 것(도구 결과)만 보낸다
+    emit({"type": "thinking", "step": 0})
     response = llm.responses.parse(model=model, instructions=INSTRUCTIONS, input=question, tools=tools,
                                    text_format=AgentAnswer)
     step = 0
@@ -94,28 +100,31 @@ def run_agent(question: str, ctx: Context, llm, model: str, max_steps: int = MAX
         calls = [o for o in response.output if getattr(o, "type", None) == "function_call"]
         if not calls:
             break
-        step += 1
         outputs = []
         for c in calls:
             key = (c.name, canonical(c.arguments))
             began = clock()
             repeated = key in seen
+            emit({"type": "tool_started", "step": step + 1, "tool": c.name, "arguments": parse_args(c.arguments)})
             if repeated:  # 같은 호출: 다시 실행하지 않는다 (무한 반복의 가장 흔한 모양)
                 result = {"note": f"you already called {c.name} with these arguments in step {seen[key]}; "
                                   "use that result"}
             else:
-                seen[key] = step
+                seen[key] = step + 1
                 result = call_tool(ctx, c.name, c.arguments)
                 results.append(result)
-            trace.append({"step": step, "tool": c.name, "arguments": parse_args(c.arguments),
+            trace.append({"step": step + 1, "tool": c.name, "arguments": parse_args(c.arguments),
                           "repeated": repeated,
                           "error": result.get("error"), "ms": round((clock() - began) * 1000)})
+            emit({"type": "tool_done", **trace[-1]})
             outputs.append({"type": "function_call_output", "call_id": c.call_id,
                             "output": json.dumps(result, default=str)})
+        step += 1
         if step >= max_steps:
             stopped = f"stopped after {step} tool steps"
         elif clock() - start > time_budget:
             stopped = f"stopped after {time_budget:.0f} seconds"
+        emit({"type": "thinking", "step": step, "stopped": stopped})
         if stopped:
             # 도구 결과를 돌려주면서 도구는 끈다: 이제 받은 것으로만 답한다
             response = llm.responses.parse(model=model, instructions=INSTRUCTIONS + "\n\n" + FINISH,

@@ -11,7 +11,8 @@ export type Highlight = {
 };
 
 export type Source = {
-  kind: "chunk" | "computed";
+  // document: 표지 (결산일의 출처), registry: 이 앱의 회사 목록 ('없다'의 출처, PDF가 없다)
+  kind: "chunk" | "computed" | "document" | "registry";
   doc_id: string;
   label: string; // "FY2025 10-K p47" 또는 "COMPUTED from FY2025 10-K"
   page: number;
@@ -46,6 +47,98 @@ export async function ask(question: string, companyId: string): Promise<AskRespo
     throw new Error(`${res.status} ${res.statusText}: ${await res.text()}`);
   }
   return res.json();
+}
+
+// ---------- 회사 비교 (POST /compare/stream, Phase 10-5) ----------
+
+export type TraceStep = {
+  step: number;
+  tool: string;
+  arguments: Record<string, unknown>;
+  ms: number;
+  error: string | null;
+  repeated: boolean;
+};
+
+export type CompareResponse = {
+  question: string;
+  company_ids: string[];
+  status: "answered" | "partial" | "no_evidence";
+  missing: string;
+  unavailable: string[]; // 물었지만 이 앱에 없는 회사·지표
+  notes: string[]; // 코드가 붙인 확인 (예: 결산일 차이)
+  stopped: string | null; // 단계 상한이나 시간 예산에 걸렸으면 그 이유
+  problems: string[]; // 코드 검사에 걸린 것
+  sentences: Sentence[];
+  sources: Record<string, Source>;
+  trace: TraceStep[];
+};
+
+export type AgentEvent =
+  | { type: "start"; companies: string[] }
+  | { type: "thinking"; step: number; stopped?: string | null }
+  | { type: "tool_started"; step: number; tool: string; arguments: Record<string, unknown> }
+  | ({ type: "tool_done" } & TraceStep)
+  | { type: "answer"; answer: CompareResponse }
+  | { type: "error"; message: string };
+
+/** 서버가 보내는 이벤트를 받는 대로 onEvent에 넘긴다. EventSource는 GET만 되므로 fetch로 읽는다. */
+export async function streamCompare(question: string, companyIds: string[], onEvent: (e: AgentEvent) => void,
+                                    signal?: AbortSignal): Promise<void> {
+  const res = await fetch(`${API_URL}/compare/stream`, {
+    method: "POST",
+    headers: { "Content-Type": "application/json" },
+    body: JSON.stringify({ question, company_ids: companyIds }),
+    signal,
+  });
+  if (!res.ok || !res.body) {
+    const text = await res.text();
+    let detail = text;
+    try {
+      detail = JSON.parse(text).detail ?? text;
+    } catch {
+      /* 글자 그대로 */
+    }
+    throw new ApiError(res.status, typeof detail === "string" ? detail : JSON.stringify(detail));
+  }
+  const reader = res.body.getReader();
+  const decoder = new TextDecoder();
+  let buffer = "";
+  for (;;) {
+    const { done, value } = await reader.read();
+    if (done) break;
+    buffer += decoder.decode(value, { stream: true });
+    // 이벤트 하나는 빈 줄로 끝난다. 한 번에 반쪽만 올 수도 있으니 끝난 것만 꺼내고 나머지는 남긴다
+    let end: number;
+    while ((end = buffer.indexOf("\n\n")) >= 0) {
+      const chunk = buffer.slice(0, end);
+      buffer = buffer.slice(end + 2);
+      for (const line of chunk.split("\n")) {
+        if (line.startsWith("data: ")) onEvent(JSON.parse(line.slice(6)) as AgentEvent);
+      }
+    }
+  }
+}
+
+/** 질문에서 이 앱에 있는 회사를 찾는다 (체크박스 자동 선택). LLM이 아니라 이름·티커 비교: 빠르고 늘 같다.
+ *  대소문자는 보지 않는다: 사용자는 'lam', 'Lam', 'LAM'을 가리지 않고 쓴다.
+ *  - 전체 이름, 티커, 이름의 첫 단어('Lam', 'Valero')
+ *  - 다만 첫 단어가 흔한 영어 단어면('Applied', 'General', 'First') 소문자로는 찾지 않는다:
+ *    'applied force'의 applied는 회사가 아니다. 대문자로 쓰거나 전체 이름·티커로 쓰면 찾는다 */
+const COMMON_WORDS = new Set([
+  "applied", "general", "first", "american", "united", "national", "international", "global", "advanced",
+  "best", "home", "target", "progressive", "ross", "public", "texas", "southern", "western", "eastern",
+  "northern", "central", "capital", "digital", "energy", "health", "royal", "standard", "intel",
+]);
+
+export function detectCompanies(question: string, companies: Pick<Company, "company_id" | "name" | "ticker">[]): string[] {
+  const escape = (s: string) => s.replace(/[.*+?^${}()|[\]\\]/g, "\\$&");
+  const has = (word: string, flags: string) => new RegExp(`(^|[^A-Za-z0-9])${escape(word)}($|[^A-Za-z0-9])`, flags).test(question);
+  return companies.filter((c) => {
+    const first = c.name.split(/\s+/)[0];
+    const firstFlags = COMMON_WORDS.has(first.toLowerCase()) ? "" : "i"; // 흔한 단어면 대소문자를 본다
+    return has(c.name, "i") || (c.ticker && has(c.ticker, "i")) || (first.length >= 3 && has(first, firstFlags));
+  }).map((c) => c.company_id);
 }
 
 export const pdfUrl = (docId: string) => `${API_URL}/docs/${docId}/pdf`;
