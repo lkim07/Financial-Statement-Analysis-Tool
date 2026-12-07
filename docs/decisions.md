@@ -6,6 +6,35 @@ Only choices with real alternatives are recorded here.
 
 ---
 
+## 047. Compare screen: companies picked by checkbox, progress streamed, answer shown after checks (Phase 10-5)
+
+**Context.** The agent (10-3) worked only in the terminal. Users need to pick companies, see what the
+agent is doing during a 3-10 second run, and tell AI statements apart from code checks.
+
+**Decision.**
+- Companies are chosen with checkboxes, and the agent can see only the checked ones (the tools' company
+  enum). Typing a question auto-checks companies whose name, ticker or first name word appears, without
+  regard to case; a first word that is a common English word ("Applied") must be capitalized. This is a
+  string match in the browser, not an LLM, so it is instant and repeatable. A box the user unchecks stays
+  unchecked until the name leaves the question. Picking by LLM was rejected: evaluation t02 showed the model
+  substituting a similar company.
+- `POST /compare/stream` returns Server-Sent Events: progress events from the loop (`on_event`), then one
+  answer event. Answer text is not streamed token by token, because numbers and citations are checked
+  before the answer is shown. Unknown companies are rejected (400) before the agent runs.
+- Sources: chunks open the PDF and highlight the sentence's numbers plus the numbers the tools read from
+  that chunk (for a computed metric, its inputs, e.g. net income and revenue rows for net margin);
+  `<doc_id>:document` opens the cover page; `registry` has no PDF.
+- The answer shows code-added notes in a separate "System check" box, unavailable companies as chips,
+  inferred sentences with a dotted underline and a "calculated" badge, failed checks in a collapsible list,
+  and the tool trace under "How this answer was made".
+- Empty question boxes show an example as a placeholder; Tab or the right arrow accepts it.
+
+**Limits.** Stopping only stops waiting in the browser; the server finishes the current step. Company
+detection knows only registered companies, so an unregistered name is caught by the agent's `unavailable`
+field, not before sending.
+
+---
+
 ## 046. Agent evaluation: tool choice, answer correctness, stability (Phase 10-4)
 
 **Context.** The agent's answers depend on choices the model makes (which tools, what status, what to
