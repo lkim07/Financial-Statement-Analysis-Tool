@@ -20,6 +20,9 @@ from pathlib import Path
 sys.path.insert(0, str(Path(__file__).resolve().parents[1] / "numbers"))
 from bridge import eps_bridge, net_income_bridge  # noqa: E402
 from metrics import DEFINITIONS, as_dict, company_metrics, compare_periods  # noqa: E402
+from ttm import build_ttm, ttm_metrics  # noqa: E402
+
+BASES = ["auto", "ttm", "fiscal_year"]
 
 MAX_COMPANIES = 5
 SEARCH_TEXT_CHARS = 1200  # 검색 결과 청크 하나의 최대 길이: 길면 LLM 입력(토큰)이 금방 찬다
@@ -89,24 +92,88 @@ def metric_view(m, statement_chunks: list[str] | None = None) -> dict:
         out["reason"] = d["reason"]
     if d["note"]:
         out["note"] = d["note"]
-    out["sources"] = [{"item": f["item"], "fiscal_year": f["period"], "value": f["value"], "unit": f["unit"],
-                       "page": f["page"], "chunk_id": f["chunk_id"]} for f in d["inputs"]]
+    # TTM 숫자는 계산 재료 세 개(10-K 1년치, 10-Q 올해 누적, 10-Q 작년 누적)로 펼친다: 출처가 PDF까지 간다
+    inputs = [src for f in d["inputs"] for src in (f.get("sources") or [f])]
+    out["sources"] = [{"item": f["item"], "fiscal_year": f["period"], "months": f.get("months") or 12,
+                       "value": f["value"], "unit": f["unit"], "page": f["page"], "chunk_id": f["chunk_id"]}
+                      for f in inputs]
     if d["reason"] == "not_reported" and statement_chunks:
         # '보고하지 않았다'의 근거: 그 줄이 없는 손익계산서. 인용할 수 있고, 화면은 그 표를 보여 준다
         out["checked"] = [{"chunk_id": c, "what": "income statement, no such line"} for c in statement_chunks]
     return out
 
 
-def company_block(ctx: Context, company_id: str, metrics: list[str], fiscal_year: int | None):
+def ttm_for(ctx: Context, company_id: str) -> dict:
+    """그 회사의 TTM: 숫자가 있는 가장 최근 10-Q + 그 전 회계연도의 10-K. {'ttm': ..., 'why': 못 쓰는 이유}."""
+    check_company(ctx, company_id)
+    quarters = sorted((d for d in ctx.documents if d["company_id"] == company_id and d["doc_type"] == "10-Q"
+                       and ctx.load_facts(d["doc_id"])), key=lambda d: d["period_end"] or "", reverse=True)
+    if not quarters:
+        return {"ttm": None, "why": "no 10-Q with numbers"}
+    q = quarters[0]
+    annual = next((d for d in ctx.documents if d["company_id"] == company_id and d["doc_type"] == "10-K"
+                   and d["fiscal_year"] == q["fiscal_year"] - 1 and ctx.load_facts(d["doc_id"])), None)
+    if annual is None:
+        return {"ttm": None, "why": f"needs the FY{q['fiscal_year'] - 1} 10-K to go with {q['doc_id']}"}
+    t = build_ttm(ctx.load_facts(annual["doc_id"]), annual, ctx.load_facts(q["doc_id"]), q)
+    if t["problems"]:
+        return {"ttm": None, "why": "; ".join(t["problems"])}
+    return {"ttm": {**t, "annual": annual, "quarter": q}, "why": None}
+
+
+def company_block(ctx: Context, company_id: str, metrics: list[str], fiscal_year: int | None,
+                  basis: str = "fiscal_year"):
+    """basis: 'ttm'(최근 12개월) 또는 'fiscal_year'(10-K 한 해). 고르는 규칙은 resolve_basis."""
+    if basis == "ttm":
+        found = ttm_for(ctx, company_id)
+        if not found["ttm"]:
+            raise ToolError(f"no TTM for {company_id}: {found['why']}", try_basis="fiscal_year")
+        t = found["ttm"]
+        computed = ttm_metrics(t)
+        statement_chunks = sorted({f["chunk_id"] for f in t["facts"] if f["statement"] == "income_statement"})
+        q, annual = t["quarter"], t["annual"]
+        return {"company_id": company_id, "company": q.get("company"), "basis": "ttm",
+                "period": f"TTM to {q['period_end']} (FY{annual['fiscal_year']} 10-K + {t['months']} months "
+                          f"FY{q['fiscal_year']} - {t['months']} months FY{annual['fiscal_year']})",
+                "doc_id": q["doc_id"], "fiscal_year": q["fiscal_year"], "period_end": q["period_end"],
+                "period_source": document_ref(q["doc_id"]),
+                "metrics": [metric_view(computed[m], statement_chunks) for m in metrics if m in computed]}, computed
     doc = annual_report(ctx, company_id, fiscal_year)
     facts = ctx.load_facts(doc["doc_id"])
     computed = company_metrics(facts, doc, fiscal_year)
     statement_chunks = sorted({f["chunk_id"] for f in facts if f["statement"] == "income_statement"})
-    block = {"company_id": company_id, "company": doc.get("company"), "doc_id": doc["doc_id"],
-             "fiscal_year": next(iter(computed.values())).fiscal_year if computed else doc["fiscal_year"],
+    year = next(iter(computed.values())).fiscal_year if computed else doc["fiscal_year"]
+    block = {"company_id": company_id, "company": doc.get("company"), "basis": "fiscal_year",
+             "period": f"FY{year}" + (f" (ends {doc['period_end']})" if doc.get("period_end") else ""),
+             "doc_id": doc["doc_id"], "fiscal_year": year,
              "period_end": doc.get("period_end"), "period_source": document_ref(doc["doc_id"]),
              "metrics": [metric_view(computed[m], statement_chunks) for m in metrics if m in computed]}
     return block, computed
+
+
+def resolve_basis(ctx: Context, company_ids: list[str], basis: str | None,
+                  fiscal_year: int | None = None) -> tuple[str, str | None]:
+    """(쓸 기준, 설명). 비교는 모든 회사가 같은 기준이어야 한다 (TTM과 회계연도를 섞지 않는다).
+
+    auto: 모든 회사에 TTM이 있으면 TTM, 하나라도 없으면 모두 회계연도 (decision 048, 10-1에서 정한 원칙).
+    연도를 지정했으면 회계연도.
+    """
+    basis = basis or "auto"
+    if basis not in BASES:
+        raise ToolError(f"unknown basis '{basis}'", known_bases=BASES)
+    if fiscal_year is not None or basis == "fiscal_year":
+        return "fiscal_year", None
+    if basis == "ttm":
+        return "ttm", None
+    missing = {c: ttm_for(ctx, c)["why"] for c in company_ids}
+    missing = {c: why for c, why in missing.items() if why}
+    if not missing:
+        return "ttm", "Compared on trailing twelve months (latest 10-Q)."
+    # '모든 회사에 없다'로 읽히지 않게, 있는 회사와 없는 회사를 나눠 적는다 (실제로 모델이 그렇게 옮겨 적었다)
+    have = [c for c in company_ids if c not in missing]
+    lacking = "; ".join(f"{c} ({why})" for c, why in missing.items())
+    head = f"TTM is available for {', '.join(have)} but not for {lacking}" if have else f"TTM is not available for {lacking}"
+    return "fiscal_year", f"{head}, so all companies are compared by fiscal year."
 
 
 # --- 도구 -------------------------------------------------------------------------------------
@@ -122,17 +189,22 @@ def list_companies(ctx: Context) -> dict:
     return {"companies": list(companies.values()), "metrics": {k: v[1] for k, v in DEFINITIONS.items()}}
 
 
-def get_metrics(ctx: Context, company_id: str, metrics: list[str], fiscal_year: int | None = None) -> dict:
+def get_metrics(ctx: Context, company_id: str, metrics: list[str], fiscal_year: int | None = None,
+                basis: str | None = None) -> dict:
     metrics = check_metrics(metrics)
-    block, _ = company_block(ctx, company_id, metrics, fiscal_year)
+    check_company(ctx, company_id)
+    chosen, note = resolve_basis(ctx, [company_id], basis, fiscal_year)
+    block, _ = company_block(ctx, company_id, metrics, fiscal_year, chosen)
+    if note and chosen == "ttm":
+        block["basis_note"] = note
     return block
 
 
-def compare_metrics(ctx: Context, company_ids: list[str], metrics: list[str]) -> dict:
-    """회사마다 가장 최근 10-K로 같은 지표를 계산하고, 기간이 어긋나는지 한 곳에서 판정한다.
+def compare_metrics(ctx: Context, company_ids: list[str], metrics: list[str], basis: str | None = None) -> dict:
+    """회사마다 같은 기준(TTM 또는 회계연도)으로 같은 지표를 계산하고, 기간이 어긋나는지 한 곳에서 판정한다.
 
-    get_metrics를 회사마다 불러도 숫자는 같다. 이 도구를 따로 두는 이유: 기간 경고(compare_periods)를
-    LLM이 잊지 않게 결과에 붙여서 준다. 기간을 맞추지는 않는다 (TTM은 10-6).
+    get_metrics를 회사마다 불러도 숫자는 같다. 이 도구를 따로 두는 이유: 기준을 모든 회사에 똑같이 고르고,
+    기간 경고(compare_periods)를 LLM이 잊지 않게 결과에 붙여서 준다.
     """
     metrics = check_metrics(metrics)
     company_ids = list(dict.fromkeys(company_ids))
@@ -140,17 +212,18 @@ def compare_metrics(ctx: Context, company_ids: list[str], metrics: list[str]) ->
         raise ToolError(f"compare needs 2 to {MAX_COMPANIES} companies, got {len(company_ids)}")
     for c in company_ids:
         check_company(ctx, c)
+    chosen, note = resolve_basis(ctx, company_ids, basis)
     blocks, sets, failed = [], [], []
     for c in company_ids:
         try:
-            block, computed = company_block(ctx, c, metrics, None)
+            block, computed = company_block(ctx, c, metrics, None, chosen)
         except ToolError as e:  # 한 회사가 없어도 나머지는 보여 준다: 무엇이 빠졌는지 함께
             failed.append({"company_id": c, **e.payload})
             continue
         blocks.append(block)
         sets.append(computed)
     periods = compare_periods(sets) if sets else {"periods": [], "max_offset_months": 0, "warning": None}
-    out = {"companies": blocks, "period_warning": periods["warning"],
+    out = {"basis": chosen, "basis_note": note, "companies": blocks, "period_warning": periods["warning"],
            "max_offset_months": periods["max_offset_months"]}
     if failed:
         out["unavailable"] = failed
@@ -211,30 +284,40 @@ def _year() -> dict:
     return {"type": ["integer", "null"], "description": "Fiscal year of the annual report. null = the latest."}
 
 
+def _basis() -> dict:
+    return {"type": "string", "enum": BASES,
+            "description": "ttm = trailing twelve months (latest 10-K + latest 10-Q year to date - same period a year "
+                           "earlier); fiscal_year = one fiscal year from a 10-K; auto = ttm when every company has "
+                           "it, else fiscal_year. Use fiscal_year when the user names a fiscal year or asks about "
+                           "the annual report; ttm or auto for 'latest', 'current', 'now'."}
+
+
 def _object(properties: dict) -> dict:
     return {"type": "object", "properties": properties, "required": list(properties), "additionalProperties": False}
 
 
 SPECS = {
     "list_companies": (
-        "List the companies and filings available, with fiscal years and period end dates, and the metric "
+        "List the companies and filings (10-K, 10-Q, proxy) available, with fiscal years and period end dates, and the metric "
         "names. Use it when the user names a company you cannot match to a company_id.",
         lambda ids: _object({}),
         lambda ctx, a: list_companies(ctx),
     ),
     "get_metrics": (
-        "Metrics for ONE company from its annual report (10-K), computed by code from the financial statements. "
-        "Each value comes with its period and source pages. value null means not available; read 'reason'.",
+        "Metrics for ONE company, computed by code from the financial statements: trailing twelve months (10-K + "
+        "10-Q) or one fiscal year (10-K), see basis. Each value comes with its period and source pages. "
+        "value null means not available; read 'reason'.",
         lambda ids: _object({"company_id": {"type": "string", "enum": ids}, "metrics": _metric_list(),
-                             "fiscal_year": _year()}),
-        lambda ctx, a: get_metrics(ctx, a["company_id"], a["metrics"], a.get("fiscal_year")),
+                             "fiscal_year": _year(), "basis": _basis()}),
+        lambda ctx, a: get_metrics(ctx, a["company_id"], a["metrics"], a.get("fiscal_year"), a.get("basis")),
     ),
     "compare_metrics": (
-        "Compare the same metrics across 2 to 5 companies, each from its latest annual report. Always use this "
-        "(not get_metrics per company) to compare companies: it reports when fiscal years end months apart.",
+        "Compare the same metrics across 2 to 5 companies on the same basis (TTM or fiscal year). Always use this "
+        "(not get_metrics per company) to compare companies: it picks one basis for all and reports when periods "
+        "end months apart.",
         lambda ids: _object({"company_ids": {"type": "array", "items": {"type": "string", "enum": ids}},
-                             "metrics": _metric_list()}),
-        lambda ctx, a: compare_metrics(ctx, a["company_ids"], a["metrics"]),
+                             "metrics": _metric_list(), "basis": _basis()}),
+        lambda ctx, a: compare_metrics(ctx, a["company_ids"], a["metrics"], a.get("basis")),
     ),
     "explain_change": (
         "Why net income changed vs the prior year, for ONE company: the contribution of each income statement "

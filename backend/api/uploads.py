@@ -28,7 +28,7 @@ from fastapi.responses import JSONResponse
 from pydantic import BaseModel, Field
 
 import store
-from detect import cover_text, detect_cover, same_company
+from detect import cover_text, detect_cover, fiscal_year_of, same_company
 
 DATA = Path("data")
 MAX_BYTES = 50 * 1024 * 1024  # 50 MB: 10-K는 보통 1~5 MB다
@@ -36,8 +36,8 @@ MAX_PAGES = 400
 COMPANY_ID = re.compile(r"^[a-z0-9][a-z0-9-]{1,31}$")  # 필터 문자열과 파일 경로에 들어가므로 좁게 허용한다
 
 MISMATCH = "company mismatch: "  # pipeline.KEEP_WARNINGS와 같아야 한다 (다시 처리해도 남는 경고)
-# 받는 문서: 연차보고서와 주주총회 안내서(프록시). doc_id에 들어가는 짧은 이름 (decision 041)
-DOC_TYPES = {"10-K": "10k", "DEF 14A": "def14a"}
+# 받는 문서: 연차보고서, 분기보고서, 주주총회 안내서(프록시). doc_id에 들어가는 짧은 이름 (decision 041, 048)
+DOC_TYPES = {"10-K": "10k", "10-Q": "10q", "DEF 14A": "def14a"}
 # main.py가 서버를 켤 때 넣는다. 테스트는 가짜를 넣는다.
 # 지우기는 워커가 한다 (decision 040): API는 'deleting'으로 표시하고 대기열에 넣을 뿐이다.
 # on_change(): 질문용 문서 목록을 다시 읽는다 (지우기 중인 문서가 바로 질문에서 빠지게)
@@ -195,9 +195,17 @@ def upload_document(company_id: str, file: UploadFile = File(...),
             cover["period_end"] = period_end
         doc_type = cover["doc_type"]
         if doc_type not in DOC_TYPES:
-            # 10-K/A(정정)는 원본의 일부만 담고, 10-Q(분기)는 연도 단위 브리지와 맞지 않는다
+            # 정정 공시(10-K/A, 10-Q/A)는 원본의 일부만 담는다
             raise HTTPException(400, f"this kind of filing is not supported yet: {doc_type or 'unknown form'}. "
-                                     "Upload an annual report (10-K) or a proxy statement (DEF 14A).")
+                                     "Upload an annual report (10-K), a quarterly report (10-Q) "
+                                     "or a proxy statement (DEF 14A).")
+        if doc_type == "10-Q":
+            if not cover["period_end"]:
+                raise HTTPException(422, {"message": "could not read the quarter end date from the cover page; "
+                                                     "send period_end (YYYY-MM-DD) as a form field", "detected": cover})
+            if not fiscal_year:  # 사용자가 보낸 값이 없으면: 회사의 10-K 결산일로 정한다
+                with db() as conn:
+                    cover["fiscal_year"] = fiscal_year_of(cover["period_end"], fiscal_year_end(conn, company_id))
         if not cover["fiscal_year"]:
             # 프록시 표지에는 'fiscal year ended'가 없다: 어느 회계연도에 대한 안내서인지 사용자가 정한다
             hint = (" (for a proxy: the fiscal year it reports on, e.g. 2025 for the 2026 annual meeting)"
@@ -205,7 +213,7 @@ def upload_document(company_id: str, file: UploadFile = File(...),
             raise HTTPException(422, {"message": "could not read the fiscal year from the cover page; "
                                                  f"send fiscal_year as a form field{hint}", "detected": cover})
 
-        doc_id = f"{company_id}-{DOC_TYPES[doc_type]}-fy{cover['fiscal_year']}"
+        doc_id = make_doc_id(company_id, doc_type, cover["fiscal_year"], cover["period_end"])
         doc = {"doc_id": doc_id, "company_id": company_id, "doc_type": doc_type,
                "fiscal_year": cover["fiscal_year"], "period_end": cover["period_end"],
                "file": f"uploads/{company_id}/{doc_id}.pdf", "sha256": sha}
@@ -213,8 +221,8 @@ def upload_document(company_id: str, file: UploadFile = File(...),
             try:
                 saved, created = store.add_document(conn, doc)
             except sqlite3.IntegrityError as e:
-                raise HTTPException(409, f"this folder already has a different FY{cover['fiscal_year']} {doc_type} "
-                                         f"({doc_id}). Delete it first or correct the fiscal year.") from e
+                raise HTTPException(409, f"this folder already has a different {doc_type} for the same period "
+                                         f"({doc_id}). Delete it first or correct the date.") from e
             if not created:  # 같은 폴더에 같은 파일: 다시 처리하지 않고 있는 문서를 돌려준다
                 return JSONResponse({"document": saved, "created": False, "detected": cover}, status_code=200)
             if not same_company(cover["company_name"], company["name"]):
@@ -229,6 +237,24 @@ def upload_document(company_id: str, file: UploadFile = File(...),
         return {"document": saved, "created": True, "detected": cover}
     finally:
         tmp.unlink(missing_ok=True)  # 옮겼으면 이미 없다
+
+
+def make_doc_id(company_id: str, doc_type: str, fiscal_year: int, period_end: str | None) -> str:
+    """'vlo-10k-fy2025', 'vlo-10q-2026-09-30'.
+
+    10-Q는 회계연도 하나에 세 개다: 'vlo-10q-fy2026'이면 2분기와 3분기가 같은 id가 된다.
+    그래서 결산일을 쓴다. 분기 번호(q3)는 표지에 없고 회사마다 회계연도가 달라 계산해야 한다.
+    """
+    if doc_type == "10-Q":
+        return f"{company_id}-10q-{period_end}"
+    return f"{company_id}-{DOC_TYPES[doc_type]}-fy{fiscal_year}"
+
+
+def fiscal_year_end(conn, company_id: str) -> str | None:
+    """그 회사의 가장 최근 10-K 결산일 (회계연도가 언제 끝나는지)."""
+    row = conn.execute("SELECT period_end FROM documents WHERE company_id = ? AND doc_type = '10-K'"
+                       " AND period_end IS NOT NULL ORDER BY period_end DESC LIMIT 1", (company_id,)).fetchone()
+    return row["period_end"] if row else None
 
 
 # --- 상태, 수정, 다시 처리 ---------------------------------------------------------------
@@ -335,7 +361,7 @@ def move_document(doc_id: str, body: MoveIn):
         if pending := store.moving_to(conn, doc_id):
             raise HTTPException(409, f"this document is already being moved ({pending})")
 
-        new_id = f"{target}-{DOC_TYPES.get(doc['doc_type'], '10k')}-fy{doc['fiscal_year']}"
+        new_id = make_doc_id(target, doc["doc_type"], doc["fiscal_year"], doc["period_end"])
         new = {**doc, "doc_id": new_id, "company_id": target, "file": f"uploads/{target}/{new_id}.pdf"}
         # 충돌은 파일을 건드리기 전에 확인한다: 복사부터 하면 그 폴더에 있던 같은 이름의 PDF를 덮어쓴다
         same_file = conn.execute("SELECT 1 FROM documents WHERE company_id = ? AND sha256 = ?",

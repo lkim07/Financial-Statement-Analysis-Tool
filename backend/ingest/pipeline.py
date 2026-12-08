@@ -214,11 +214,12 @@ def real_steps(embedder, milvus, collection: str, parser: str = "llamaparse", ll
         replace_document(milvus, collection, doc["doc_id"], chunks, embedder)
 
     def extracting(doc: dict) -> None:
-        if doc["doc_type"] != "10-K":
+        if doc["doc_type"] not in ("10-K", "10-Q"):
             return  # 프록시(DEF 14A)에는 재무제표가 없다: 숫자 없이 질문만 (대시보드는 10-K만)
         from registry import chunks_path
         chunks = extract.load_chunks(chunks_path(doc, parser))
-        facts, errors, gaps = extract.extract_document(doc["doc_id"], chunks, mapper)
+        # fiscal_year: 10-Q 머리의 연도(달력)를 회계연도로 맞춘다 (Lam의 2026년 9월 분기 = FY2027)
+        facts, errors, gaps = extract.extract_document(doc["doc_id"], chunks, mapper, fiscal_year=doc["fiscal_year"])
         if errors:
             # 검산이 틀린 숫자는 저장하지 않는다: 대시보드가 틀린 워터폴을 그리는 것보다 경고가 낫다
             extract.replace_facts(doc["doc_id"], [])

@@ -1,6 +1,6 @@
 """질문 분류: 두 축 (decision 026).
 
-    문서 종류 (doc_types):    10-K / DEF 14A (프록시) / 둘 다
+    문서 종류 (doc_types):    10-K / DEF 14A (프록시) / 10-Q (분기, Phase 10-6) / 여럿
     질문 유형 (question_type): numeric (얼마) / why (왜) / compare (비교)
 
 세 가지 방식:
@@ -15,7 +15,7 @@ import re
 from typing import Literal
 
 from pydantic import BaseModel, Field
-from router import FINANCIAL_WORDS, PROXY, PROXY_WORDS, TEN_K
+from router import FINANCIAL_WORDS, PROXY, PROXY_WORDS, QUARTER_WORDS, TEN_K, TEN_Q
 
 WHY_Q = re.compile(r"\b(why|reasons?|explain\w*|drove|drivers?|driven|caused?|causes|what led)\b", re.IGNORECASE)
 COMPARE_Q = re.compile(
@@ -36,6 +36,8 @@ def rule_classify(question: str) -> dict:
         doc_types, confident = [TEN_K, PROXY], False  # 둘 다: 비싼 경로라 LLM에게 줄일 기회를 준다
     else:
         doc_types, confident = [TEN_K], False  # 아무것도 안 걸림: 기본값 추측
+    if QUARTER_WORDS.search(question):
+        doc_types = doc_types + [TEN_Q]  # 분기 단어: 10-Q를 더한다 (연도만 말한 경우는 router가 문서를 보고 정한다)
 
     if WHY_Q.search(question):
         question_type = "why"
@@ -50,7 +52,7 @@ def rule_classify(question: str) -> dict:
 
 
 class Route(BaseModel):
-    doc_types: list[Literal["10-K", "DEF 14A"]] = Field(
+    doc_types: list[Literal["10-K", "10-Q", "DEF 14A"]] = Field(
         description="Documents needed to answer. Use both only if the question needs facts from both.")
     question_type: Literal["numeric", "why", "compare"]
     reason: str = Field(description="One short sentence.")
@@ -66,6 +68,9 @@ Documents:
   ratification, stock ownership, shareholder proposals.
   It repeats a few financial figures (e.g. net income in the pay-versus-performance table) but the 10-K is
   the source for financial results.
+- 10-Q (quarterly report): unaudited financial statements and MD&A for a quarter and the year to date.
+  Use it for a specific quarter, "year to date", "latest" or "most recent" results, or a period after the
+  last annual report.
 
 Question types:
 - numeric: asks for a value or a count ("what was", "how much", "how many").
@@ -83,7 +88,7 @@ def llm_classify(question: str, client, model: str) -> tuple[dict, dict]:
     usage = getattr(response, "usage", None)
     tokens = {"input_tokens": getattr(usage, "input_tokens", 0) or 0,
               "output_tokens": getattr(usage, "output_tokens", 0) or 0}
-    order = {TEN_K: 0, PROXY: 1}
+    order = {TEN_K: 0, PROXY: 1, TEN_Q: 2}
     return ({"doc_types": sorted(set(r.doc_types), key=order.get), "question_type": r.question_type,
              "confident": True, "reason": r.reason}, tokens)
 

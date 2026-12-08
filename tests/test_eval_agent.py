@@ -54,7 +54,7 @@ def test_summary_counts_instability():
 
 def test_gold_numbers_come_from_the_tools(ctx):  # noqa: F811
     """Valero와 Lam만 나오는 질문의 정답을 진짜 추출 숫자로 확인한다 (AMAT는 서버의 validate로)."""
-    qs = [q for q in ev.load_questions() if set(q["companies"]) <= {"vlo", "lrcx"}]
+    qs = [q for q in ev.load_questions() if set(q["companies"]) <= {"vlo", "lrcx"} and not q.get("requires")]
     assert {q["id"] for q in qs} >= {"s01", "s03", "c02", "w01", "w02", "t01", "t04"}
     assert ev.validate(qs, ctx) == []
 
@@ -66,7 +66,7 @@ def test_validate_catches_a_wrong_gold_number(ctx):  # noqa: F811
 
 def test_question_file_is_well_formed():
     qs = ev.load_questions()
-    assert len(qs) == 16 and len({q["id"] for q in qs}) == 16
+    assert len(qs) == 17 and len({q["id"] for q in qs}) == 17
     assert {q["category"] for q in qs} == {"single", "compare", "why", "trap"}
     for q in qs:
         for g in q["numbers"]:

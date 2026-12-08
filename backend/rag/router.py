@@ -15,6 +15,12 @@ Two steps (decision 026):
 
 Years are looked up per type: a 10-K and a proxy can both cover fiscal 2025,
 and one dict keyed by year would silently keep only one of them.
+
+Quarterly reports (10-Q, Phase 10-6) are added on top of the 10-K/proxy choice, never instead of it:
+   - quarter words ("third quarter", "Q3", "nine months", "year to date", "latest", "10-Q") -> 10-Qs
+   - a year Y that only 10-Qs cover (no FY Y 10-K yet, e.g. "in 2026" for Valero) -> 10-Qs
+   - which 10-Qs: those of the named year(s), else the latest one. A fiscal year has up to three 10-Qs,
+     so they are kept in a list per year, not a dict (the same trap as above).
 """
 
 import re
@@ -24,7 +30,7 @@ from pathlib import Path
 sys.path.insert(0, str(Path(__file__).resolve().parents[1] / "ingest"))
 from registry import load_sources  # noqa: E402
 
-TEN_K, PROXY = "10-K", "DEF 14A"
+TEN_K, PROXY, TEN_Q = "10-K", "DEF 14A", "10-Q"
 
 EXPLICIT_DOC = re.compile(r"\b(?:fy\s?)?(20\d{2})\s+10-?k\b")
 YEAR = re.compile(r"\b(?:fy|fiscal(?:\s+year)?)\s?(20\d{2})\b")
@@ -37,6 +43,15 @@ PROXY_WORDS = re.compile(
     r"proxy|def 14a)\b",
     re.IGNORECASE,
 )
+QUARTER_WORDS = re.compile(
+    r"\b(quarters?|quarterly|q[1-4]|(?:three|six|nine)[- ]months?|year[- ]to[- ]date|ytd|interim|"
+    r"10-?q|trailing|ttm|so far this year)\b",
+    re.IGNORECASE,
+)
+# '최근'은 연간을 말하지 않을 때만 분기로 본다: "latest fiscal year"는 10-K다 (화면의 예시 질문)
+LATEST_WORDS = re.compile(r"\b(latest|most recent|recent|current|now)\b", re.IGNORECASE)
+ANNUAL_WORDS = re.compile(r"\b(fiscal|annual|year[- ]end|10-?k|fy\s?\d{4})\b", re.IGNORECASE)
+BARE_YEAR = re.compile(r"\b(20\d{2})\b")
 FINANCIAL_WORDS = re.compile(
     r"\b(revenue|net income|gross (?:margin|profit)|operating (?:income|margin)|eps|earnings per share|"
     r"cash flow|tax\w*|inventor\w*|segment|capital expenditures|repurchas\w*|dividends?|10-?k)\b",
@@ -91,9 +106,36 @@ def route_within_type(q: str, docs: list[dict], doc_type: str) -> list[str]:
     return [by_year[max(by_year)]]  # 연도가 없으면 그 종류의 최신 문서
 
 
+def quarterly_docs(q: str, docs: list[dict], asked: bool = False) -> list[str]:
+    """분기보고서(10-Q) 고르기. asked: 분류기가 이미 10-Q가 필요하다고 정했다 (LLM 분류).
+
+    10-K/프록시 고르기는 그대로 두고 그 위에 더한다: 기존 질문(평가 골든셋)의 경로가 바뀌지 않는다.
+    """
+    quarters = [d for d in docs if d["doc_type"] == TEN_Q]
+    if not quarters:
+        return []
+    annual_years = {d["fiscal_year"] for d in docs if d["doc_type"] == TEN_K}
+    years = {int(y) for y in BARE_YEAR.findall(q)}
+    only_quarterly_year = bool(years - annual_years) and any(d["fiscal_year"] in years for d in quarters)
+    latest = bool(LATEST_WORDS.search(q)) and not ANNUAL_WORDS.search(q)
+    if not (asked or QUARTER_WORDS.search(q) or latest or only_quarterly_year):
+        return []
+    # 같은 회계연도에 10-Q가 세 개까지 있다: 연도별 dict가 아니라 목록으로 고른다
+    named = [d for d in quarters if d["fiscal_year"] in years or int(d["period_end"][:4]) in years]
+    if named:
+        return sorted(d["doc_id"] for d in named)
+    return [max(quarters, key=lambda d: d["period_end"])["doc_id"]]  # 연도가 없으면 가장 최근 분기
+
+
 def route_docs(question: str, docs: list[dict], types: list[str] | None = None) -> list[str]:
     one_company(docs)
-    return _route_docs(question, docs, types)
+    quarterly = quarterly_docs(question.lower(), docs, asked=bool(types and TEN_Q in types))
+    annual_types = [t for t in types if t != TEN_Q] if types else None
+    if types == [TEN_Q]:
+        # 분류기가 10-Q만 필요하다고 했다. 그런데 올린 10-Q가 없으면 기본값(10-K)으로: 빈 목록이면 아무것도 못 찾는다
+        annual_types = [] if quarterly else [TEN_K]
+    chosen = _route_docs(question, docs, annual_types) if annual_types != [] else []
+    return sorted(set(chosen) | set(quarterly))
 
 
 def _route_docs(question: str, docs: list[dict], types: list[str] | None = None) -> list[str]:

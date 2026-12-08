@@ -11,9 +11,11 @@
 """
 
 import argparse
+from datetime import datetime
 import json
 import re
 import sqlite3
+from contextlib import closing
 import sys
 from pathlib import Path
 
@@ -279,39 +281,77 @@ def clean_label(label: str) -> str:
     return FOOTNOTE.sub("", label)
 
 
+# 열의 기간 (Phase 10-6): 10-Q는 같은 해가 두 번 나온다 ('3개월 2026', '9개월 2026'). 연도만으로는 구분이 안 된다
+DURATION = re.compile(r"\b(three|six|nine|twelve)\s+months\b", re.IGNORECASE)
+MONTH_COUNT = {"three": 3, "six": 6, "nine": 9, "twelve": 12}
+COLUMN_DATE = re.compile(r"\b([A-Z][a-z]+)\.?\s+(\d{1,2}),?\s+(20\d{2})\b")
+
+
+def column_info(cell: str, year: int) -> dict:
+    """머리 칸 하나 -> {year, months, end}. 'Nine Months Ended September 30,<br/>2026' -> (2026, 9, '2026-09-30').
+
+    기간 말이 없으면 1년(12)이다 (10-K). 결산일은 칸에 연도가 하나뿐일 때만 읽는다: Lam처럼 칸마다 세 해의
+    날짜가 다 적힌 머리에서는 어느 날짜가 이 열의 것인지 알 수 없다 (추측하지 않는다).
+    """
+    text = re.sub(r"<[^>]+>", " ", cell)
+    duration = DURATION.search(text)
+    end = None
+    if len(set(ANY_YEAR.findall(text))) == 1 and (d := COLUMN_DATE.search(text)) and int(d.group(3)) == year:
+        try:
+            end = datetime.strptime(f"{d.group(1)[:3]} {d.group(2)} {d.group(3)}", "%b %d %Y").strftime("%Y-%m-%d")
+        except ValueError:
+            end = None
+    return {"year": year, "months": MONTH_COUNT[duration.group(1).lower()] if duration else 12, "end": end}
+
+
 HEADER_ROWS = 3  # 머리 행은 여러 줄일 수 있다 ('Year Ended' 줄 + 날짜 줄). 그 이상은 머리가 아니다
 
 
 def table_years(text: str) -> list[int] | None:
-    """표의 머리에서 읽은 연도 (없으면 None). 쪼개진 표의 다음 청크에 넘겨줄 때 쓴다."""
+    """표의 머리에서 읽은 연도 (없으면 None)."""
+    columns = table_columns(text)
+    return [c["year"] for c in columns] if columns else None
+
+
+def table_columns(text: str) -> list[dict] | None:
+    """표의 머리에서 읽은 열들 [{year, months, end}] (없으면 None). 쪼개진 표의 다음 청크에 넘겨줄 때 쓴다."""
     return header(text)[0]
 
 
-def header(text: str) -> tuple[list[int] | None, list[list[str]]]:
-    """(연도, 데이터 행들). 머리 행을 못 찾으면 연도는 None이고 모든 행이 데이터 행이다."""
+def header(text: str) -> tuple[list[dict] | None, list[list[str]]]:
+    """(열들, 데이터 행들). 머리 행을 못 찾으면 열은 None이고 모든 행이 데이터 행이다."""
     lines = [cells for cells in (split_row(ln) for ln in text.splitlines() if is_table_line(ln))
              if not is_separator(cells)]
     for i, cells in enumerate(lines[:HEADER_ROWS]):
         if years := find_years(cells):
-            return years, lines[i + 1:]
+            # 기간 말('Three Months')은 연도 칸이나 그 위 머리 행에 있다
+            above = lines[:i]
+            columns = []
+            for j, y in enumerate(years, start=1):
+                text_j = " ".join([cells[j]] + [row[j] for row in above if j < len(row)])
+                info = column_info(text_j, y)
+                info["end"] = column_info(cells[j], y)["end"] or info["end"]
+                columns.append(info)
+            return columns, lines[i + 1:]
         if fixed := repair_header(cells):  # 머리 행과 첫 데이터 행이 합쳐진 경우
             years, first = fixed
-            return years, ([first] if first else []) + lines[i + 1:]
+            return [{"year": y, "months": 12, "end": None} for y in years], ([first] if first else []) + lines[i + 1:]
     return None, lines
 
 
-def parse_table(text: str, fallback_years: list[int] | None = None) -> list[dict]:
-    """마크다운 표 하나 -> [{"label", "period", "value", "percent"}, ...]
+def parse_table(text: str, fallback_years: list | None = None) -> list[dict]:
+    """마크다운 표 하나 -> [{"label", "period", "months", "period_end", "value", "percent"}, ...]
 
     - 머리 행(처음 몇 줄)에서 연도 열을 찾는다. 못 찾으면 fallback_years(같은 표의 앞 청크)를 쓰고,
       그것도 없으면 빈 목록 (연도 표가 아니다).
     - 값이 하나도 없는 행("Operating expenses:")은 섹션 라벨: 아래 행 라벨 앞에 붙인다.
     """
-    years, data = header(text)
-    if years is None:
+    columns, data = header(text)
+    if columns is None:
         if not fallback_years:
             return []
-        years = fallback_years
+        # 앞 청크의 열 (예전 호출은 연도 목록을 넘긴다)
+        columns = [c if isinstance(c, dict) else {"year": c, "months": 12, "end": None} for c in fallback_years]
     section = ""
     rows = []
     for cells in data:
@@ -323,9 +363,12 @@ def parse_table(text: str, fallback_years: list[int] | None = None) -> list[dict
             section = label.rstrip(":") + ":"
             continue
         full_label = f"{section} {label}" if section else label
-        for period, value, raw in zip(years, numbers, values):
+        for col, value, raw in zip(columns, numbers, values):
             if value is not None:
-                rows.append({"label": full_label, "period": period, "value": value, "percent": "%" in raw})
+                row = {"label": full_label, "period": col["year"], "value": value, "percent": "%" in raw}
+                if col["months"] != 12 or col["end"]:  # 10-K의 예전 모양(연도만)은 그대로 둔다
+                    row.update(months=col["months"], period_end=col["end"])
+                rows.append(row)
         if ends_section(label):
             section = ""
     return rows
@@ -432,17 +475,34 @@ BY_LAST_LABEL = {"income_statement": False, "cash_flow": True}
 MULTI = {"cost_component"}
 
 
-def read_statement(chunks: list[dict], statement: str) -> list[dict]:
-    """재무제표 하나의 행들 (아직 키를 붙이기 전). 행 = {label, period, value, percent, page, chunk_id, unit_scale}."""
+def col(f: dict) -> tuple[int, int]:
+    """숫자 하나가 속한 열: (회계연도, 개월 수). 10-K는 (2025, 12), 10-Q는 (2026, 3)과 (2026, 9)가 따로다."""
+    return f["period"], f.get("months") or 12
+
+
+def col_name(c: tuple[int, int]) -> str:
+    return str(c[0]) if c[1] == 12 else f"{c[0]} ({c[1]} months)"
+
+
+def read_statement(chunks: list[dict], statement: str, fiscal_year: int | None = None) -> list[dict]:
+    """재무제표 하나의 행들 (아직 키를 붙이기 전). 행 = {label, period, months, value, percent, page, chunk_id, scale}.
+
+    period = 회계연도. 머리의 연도는 결산일의 달력 연도라서, 회계연도가 달력과 다른 회사의 10-Q는 다르다
+    (Lam의 2026년 9월 분기 = FY2027). fiscal_year(문서의 회계연도)를 주면 가장 최근 열을 그 해로 맞춘다.
+    """
     found = find_statement_chunks(chunks, HEADINGS[statement], statement)
     scale = detect_scale(found + [c for c in chunks if c["page"] in {f["page"] for f in found}])
-    rows, years = [], None
-    for chunk in found:  # 청크 순서 = 표의 순서. 쪼개진 뒤 청크는 앞 청크의 연도를 이어받는다
-        years = table_years(chunk["text"]) or years
-        for row in parse_table(chunk["text"], fallback_years=years):
+    rows, columns = [], None
+    for chunk in found:  # 청크 순서 = 표의 순서. 쪼개진 뒤 청크는 앞 청크의 열을 이어받는다
+        columns = table_columns(chunk["text"]) or columns
+        for row in parse_table(chunk["text"], fallback_years=columns):
             # lookup: 키를 찾을 때 쓰는 라벨. 저장하는 label은 원문 그대로 (섹션까지)
             lookup = row["label"].split(": ")[-1] if BY_LAST_LABEL[statement] else row["label"]
             rows.append({**row, "lookup": lookup, "page": chunk["page"], "chunk_id": chunk["chunk_id"], "scale": scale})
+    if fiscal_year and rows:
+        shift = fiscal_year - max(r["period"] for r in rows)
+        for r in rows:
+            r["period"] += shift
     return rows
 
 
@@ -457,8 +517,14 @@ def map_rows(rows: list[dict], doc_id: str, statement: str, items: dict[str, str
     for row in rows:
         lookup = row.get("lookup", row["label"])
         item = items.get(lookup)
+        if item is None and ": " in lookup and len(lookup.split(": ", 1)[1].split()) >= 2:
+            # 청크가 쪼개질 때 앞 청크의 섹션 줄이 반복되어 붙은 경우 (Valero c0240, 10-Q c0011:
+            # 'Cost of sales: Less: Net income (loss) attributable to noncontrolling interests').
+            # 섹션을 뗀 라벨이 아는 라벨이면 그것으로. 'Basic' 같은 한 단어는 하지 않는다: 어느 표의 Basic인지 모른다.
+            # 틀리게 붙으면 검산(영업이익, 순이익)이 잡는다
+            item = items.get(lookup.split(": ", 1)[1])
         if item is None:
-            unknown.setdefault(lookup, {})[row["period"]] = row["value"]
+            unknown.setdefault(lookup, {})[col_name(col(row))] = row["value"]
             continue
         if row["percent"] and item not in RATIOS:  # 금액 항목에 %가 붙어 있으면 다른 표다 (함정 ③)
             continue
@@ -466,7 +532,8 @@ def map_rows(rows: list[dict], doc_id: str, statement: str, items: dict[str, str
             item = f"{item}_{components.setdefault(lookup, len(components) + 1)}"
         facts.append({
             "doc_id": doc_id, "statement": statement, "item": item,
-            "label": row["label"], "period": row["period"], "value": row["value"],
+            "label": row["label"], "period": row["period"], "months": col(row)[1],
+            "period_end": row.get("period_end"), "value": row["value"],
             "unit": unit_of(item, row["scale"]),
             "page": row["page"], "chunk_id": row["chunk_id"],
         })
@@ -474,23 +541,24 @@ def map_rows(rows: list[dict], doc_id: str, statement: str, items: dict[str, str
     conflicts = []
     seen: dict[tuple, tuple] = {}
     for f, lookup in zip(facts, lookups):
-        if (f["item"], f["period"]) in seen:
-            other, other_lookup = seen[(f["item"], f["period"])]
+        if (f["item"], col(f)) in seen:
+            other, other_lookup = seen[(f["item"], col(f))]
             if other_lookup != lookup and abs(other["value"] - f["value"]) > 1.0 \
                     and not {other_lookup, lookup} <= set(trusted):
-                conflicts.append(f"{doc_id} {f['period']} {f['item']}: two rows "
+                conflicts.append(f"{doc_id} {col_name(col(f))} {f['item']}: two rows "
                                  f"('{other_lookup}' {other['value']:,.0f}, '{lookup}' {f['value']:,.0f})")
-        seen[(f["item"], f["period"])] = (f, lookup)
-    # 표가 쪼개지며 머리 행이 반복되면 같은 숫자가 두 번 나올 수 있다: (item, period)로 하나만 남긴다
-    unique = {(f["item"], f["period"]): f for f in facts}
+        seen[(f["item"], col(f))] = (f, lookup)
+    # 표가 쪼개지며 머리 행이 반복되면 같은 숫자가 두 번 나올 수 있다: (item, 열)로 하나만 남긴다
+    unique = {(f["item"], col(f)): f for f in facts}
     return list(unique.values()), unknown, sorted(set(conflicts))
 
 
-def extract_statement(chunks: list[dict], doc_id: str, statement: str,
-                      items: dict[str, str] | None = None) -> tuple[list[dict], dict[str, dict], list[str]]:
+def extract_statement(chunks: list[dict], doc_id: str, statement: str, items: dict[str, str] | None = None,
+                      fiscal_year: int | None = None) -> tuple[list[dict], dict[str, dict], list[str]]:
     hand = HAND_ITEMS[statement]
     items = items if items is not None else hand
-    facts, unknown, conflicts = map_rows(read_statement(chunks, statement), doc_id, statement, items, set(hand))
+    rows = read_statement(chunks, statement, fiscal_year)
+    facts, unknown, conflicts = map_rows(rows, doc_id, statement, items, set(hand))
     if statement == "income_statement":
         facts = normalize_signs(facts)
     return facts, unknown, conflicts
@@ -516,7 +584,7 @@ SIGN_RULES = [
 
 
 def normalize_signs(facts: list[dict], tolerance: float = 1.0) -> list[dict]:
-    v = {(f["item"], f["period"]): f for f in facts}
+    v = {(f["item"], col(f)): f for f in facts}
     for item, total, parts in SIGN_RULES:
         for period in {p for (i, p) in v if i == item}:
             needed = [total] + [i for _, i in parts if i != item]
@@ -573,11 +641,11 @@ def check_cross_statement(facts: list[dict], tolerance: float = 1.0) -> list[str
     ni = {}
     for f in facts:
         if f["item"] == "net_income":
-            ni.setdefault((f["doc_id"], f["period"]), {})[f["statement"]] = f["value"]
+            ni.setdefault((f["doc_id"], col(f)), {})[f["statement"]] = f["value"]
     errors = []
-    for (doc_id, period), by_stmt in sorted(ni.items()):
+    for (doc_id, c), by_stmt in sorted(ni.items()):
         if len(by_stmt) == 2 and abs(by_stmt["income_statement"] - by_stmt["cash_flow"]) > tolerance:
-            errors.append(f"{doc_id} {period} net_income: income statement {by_stmt['income_statement']:,.0f}"
+            errors.append(f"{doc_id} {col_name(c)} net_income: income statement {by_stmt['income_statement']:,.0f}"
                           f" vs cash flow {by_stmt['cash_flow']:,.0f}")
     return errors
 
@@ -585,9 +653,9 @@ def check_cross_statement(facts: list[dict], tolerance: float = 1.0) -> list[str
 def check_income_statement(facts: list[dict], tolerance: float = 1.0) -> list[str]:
     """검산이 틀린 곳을 문자열 목록으로. 반올림 때문에 1(백만 달러)까지는 허용한다."""
     facts = [f for f in facts if f.get("statement", "income_statement") == "income_statement"]
-    values = {(f["doc_id"], f["period"], f["item"]): f["value"] for f in facts}
+    values = {(f["doc_id"], col(f), f["item"]): f["value"] for f in facts}
     errors = []
-    for doc_id, period in sorted({(f["doc_id"], f["period"]) for f in facts}):
+    for doc_id, period in sorted({(f["doc_id"], col(f)) for f in facts}):  # period = 열 (연도, 개월 수)
         components = [v for (d, p, i), v in values.items() if d == doc_id and p == period
                       and i.startswith("cost_component_")]
 
@@ -610,51 +678,73 @@ def check_income_statement(facts: list[dict], tolerance: float = 1.0) -> list[st
             part_values = [get(item) for _, item in parts]
             if expected is None or None in part_values:
                 missing = [i for i in [total] + [p for _, p in parts] if get(i) is None]
-                errors.append(f"{doc_id} {period} {total}: missing {', '.join(missing)}")
+                errors.append(f"{doc_id} {col_name(period)} {total}: missing {', '.join(missing)}")
                 continue
             computed = sum(sign * v for (sign, _), v in zip(parts, part_values))
             # 반올림한 숫자를 여러 개 더하면 오차도 쌓인다: 항목이 많은 검산은 조금 더 허용한다
             allowed = max(tolerance, tolerance * len(parts) / 2)
             if abs(computed - expected) > allowed:
-                errors.append(f"{doc_id} {period} {total}: reported {expected:,.0f} vs computed {computed:,.0f}")
+                errors.append(f"{doc_id} {col_name(period)} {total}: reported {expected:,.0f} vs computed {computed:,.0f}")
     return errors
 
 
 # --- 저장 ---------------------------------------------------------------------
 
+# period = 회계연도, months = 그 숫자가 덮는 기간 (12 = 1년, 3/6/9 = 10-Q의 분기·누적), period_end = 열의 결산일.
+# 10-Q에는 같은 해가 두 번 나온다 ('3개월 2026', '9개월 2026'): 열쇠에 months가 없으면 하나가 조용히 사라진다
 SCHEMA = """
 CREATE TABLE IF NOT EXISTS facts (
-    doc_id    TEXT NOT NULL,
-    statement TEXT NOT NULL,
-    item      TEXT NOT NULL,
-    label     TEXT NOT NULL,
-    period    INTEGER NOT NULL,
-    value     REAL NOT NULL,
-    unit      TEXT NOT NULL,
-    page      INTEGER NOT NULL,
-    chunk_id  TEXT NOT NULL,
-    PRIMARY KEY (doc_id, statement, item, period)
+    doc_id     TEXT NOT NULL,
+    statement  TEXT NOT NULL,
+    item       TEXT NOT NULL,
+    label      TEXT NOT NULL,
+    period     INTEGER NOT NULL,
+    months     INTEGER NOT NULL DEFAULT 12,
+    period_end TEXT,
+    value      REAL NOT NULL,
+    unit       TEXT NOT NULL,
+    page       INTEGER NOT NULL,
+    chunk_id   TEXT NOT NULL,
+    PRIMARY KEY (doc_id, statement, item, period, months)
 )
 """
+COLUMNS = "doc_id, statement, item, label, period, months, period_end, value, unit, page, chunk_id"
+
+
+def connect_facts(db_path: Path = DB_PATH) -> sqlite3.Connection:
+    """표가 없으면 만들고, 예전 모양(months 없음)이면 옮긴다.
+
+    SQLite는 기본 키(PRIMARY KEY)를 ALTER로 못 바꾼다. 그래서 새 표를 만들어 옛 행을 복사하고 바꿔 끼운다.
+    옛 행은 모두 10-K의 1년 숫자라서 months = 12다. 한 트랜잭션: 중간에 실패하면 옛 표가 그대로 남는다.
+    """
+    db_path.parent.mkdir(parents=True, exist_ok=True)
+    conn = sqlite3.connect(db_path)
+    columns = {r[1] for r in conn.execute("PRAGMA table_info(facts)")}
+    if columns and "months" not in columns:
+        with conn:
+            conn.execute("ALTER TABLE facts RENAME TO facts_v1")
+            conn.execute(SCHEMA)
+            conn.execute(f"INSERT INTO facts ({COLUMNS}) SELECT doc_id, statement, item, label, period, 12, NULL,"
+                         " value, unit, page, chunk_id FROM facts_v1")
+            conn.execute("DROP TABLE facts_v1")
+    conn.execute(SCHEMA)
+    return conn
 
 
 def save(facts: list[dict], db_path: Path = DB_PATH) -> None:
-    db_path.parent.mkdir(parents=True, exist_ok=True)
-    with sqlite3.connect(db_path) as conn:
-        conn.execute(SCHEMA)
-        # 같은 문서를 다시 추출하면 덮어쓴다 (INSERT OR REPLACE)
+    rows = [{**f, "months": f.get("months") or 12, "period_end": f.get("period_end")} for f in facts]
+    with closing(connect_facts(db_path)) as conn, conn:
+        # 같은 문서를 다시 추출하면 덮어쓴다 (INSERT OR REPLACE). 칸 이름을 적는다: 칸이 늘어도 깨지지 않게
         conn.executemany(
-            "INSERT OR REPLACE INTO facts VALUES "
-            "(:doc_id, :statement, :item, :label, :period, :value, :unit, :page, :chunk_id)",
-            facts,
+            f"INSERT OR REPLACE INTO facts ({COLUMNS}) VALUES "
+            "(:doc_id, :statement, :item, :label, :period, :months, :period_end, :value, :unit, :page, :chunk_id)",
+            rows,
         )
 
 
 def replace_facts(doc_id: str, facts: list[dict], db_path: Path = DB_PATH) -> None:
     """업로드 파이프라인용: 이 문서의 숫자를 지우고 다시 넣는다 (INSERT OR REPLACE만으로는 옛 행이 남는다)."""
-    db_path.parent.mkdir(parents=True, exist_ok=True)
-    with sqlite3.connect(db_path) as conn:
-        conn.execute(SCHEMA)
+    with closing(connect_facts(db_path)) as conn, conn:
         conn.execute("DELETE FROM facts WHERE doc_id = ?", (doc_id,))
     if facts:
         save(facts, db_path)
@@ -676,9 +766,12 @@ def check_coverage(facts: list[dict]) -> list[str]:
         if not mine:
             gaps.append(f"{statement.replace('_', ' ')} not found")
             continue
-        years = sorted({f["period"] for f in mine})[-2:]
-        have = {(f["item"], f["period"]) for f in mine}
-        missing = [f"{i} {y}" for i in items for y in years if (i, y) not in have]
+        # 기간 길이마다 가장 최근 두 해 (10-K: 12개월, 10-Q: 3개월과 9개월. 10-Q 현금흐름표는 누적만 있다)
+        columns = []
+        for months in sorted({col(f)[1] for f in mine}):
+            columns += sorted({col(f) for f in mine if col(f)[1] == months})[-2:]
+        have = {(f["item"], col(f)) for f in mine}
+        missing = [f"{i} {col_name(c)}" for i in items for c in columns if (i, c) not in have]
         if missing:
             gaps.append(f"{statement.replace('_', ' ')} missing {', '.join(missing)}")
     return gaps
@@ -704,12 +797,12 @@ def save_label_map(learned: dict[str, dict[str, str]], path: Path = LABEL_MAP_PA
     path.write_text(json.dumps(data, indent=2, ensure_ascii=False) + "\n", encoding="utf-8")
 
 
-def extract_all(chunks: list[dict], doc_id: str, learned: dict[str, dict[str, str]]):
+def extract_all(chunks: list[dict], doc_id: str, learned: dict[str, dict[str, str]], fiscal_year: int | None = None):
     """두 재무제표를 읽는다. 사람의 사전이 먼저, 그다음 배운 매핑. (facts, {재무제표: 모르는 행}, 충돌)."""
     facts, unknown, conflicts = [], {}, []
     for statement in STATEMENTS:
         items = {**learned.get(statement, {}), **HAND_ITEMS[statement]}
-        f, u, c = extract_statement(chunks, doc_id, statement, items)
+        f, u, c = extract_statement(chunks, doc_id, statement, items, fiscal_year)
         facts += f
         unknown[statement] = u
         conflicts += c
@@ -752,8 +845,8 @@ def screen(proposals: dict[str, dict[str, str | None]]) -> tuple[dict, list[str]
     return accepted, rejected
 
 
-def extract_document(doc_id: str, chunks: list[dict], mapper=None,
-                     label_map_path: Path = LABEL_MAP_PATH) -> tuple[list[dict], list[str], list[str]]:
+def extract_document(doc_id: str, chunks: list[dict], mapper=None, label_map_path: Path = LABEL_MAP_PATH,
+                     fiscal_year: int | None = None) -> tuple[list[dict], list[str], list[str]]:
     """손익계산서와 현금흐름표를 뽑고 검사한다. (숫자들, 검산 오류, 빠진 항목).
 
     검산 오류 = 숫자가 틀렸다 -> 저장하지 않는다. 빠진 항목 = 있는 숫자는 맞다 -> 저장하고 경고한다.
@@ -761,7 +854,7 @@ def extract_document(doc_id: str, chunks: list[dict], mapper=None,
     LLM 매핑은 검산과 빠진 항목 검사를 모두 통과해야 받아들이고, 그때만 label_map.json에 남긴다.
     """
     learned = load_label_map(label_map_path)
-    facts, unknown, conflicts = extract_all(chunks, doc_id, learned)
+    facts, unknown, conflicts = extract_all(chunks, doc_id, learned, fiscal_year)
     errors, gaps = evaluate(facts, conflicts)
     if not (errors or gaps) or mapper is None or not any(unknown.values()):
         return facts, errors, gaps
@@ -773,7 +866,7 @@ def extract_document(doc_id: str, chunks: list[dict], mapper=None,
     if not any(accepted.values()):
         return facts, errors, gaps
     merged = {s: {**learned.get(s, {}), **accepted[s]} for s in STATEMENTS}
-    new_facts, _, new_conflicts = extract_all(chunks, doc_id, merged)
+    new_facts, _, new_conflicts = extract_all(chunks, doc_id, merged, fiscal_year)
     new_errors, new_gaps = evaluate(new_facts, new_conflicts)
     if new_errors or new_gaps:
         why = (new_errors + new_gaps)[0]
@@ -790,11 +883,30 @@ def load_chunks(path: Path) -> list[dict]:
     return [json.loads(line) for line in path.read_text(encoding="utf-8-sig").splitlines() if line.strip()]
 
 
+def stored_facts(doc_id: str, db_path: Path = DB_PATH) -> list[dict]:
+    if not db_path.exists():
+        return []
+    with closing(connect_facts(db_path)) as conn:
+        conn.row_factory = sqlite3.Row
+        return [dict(r) for r in conn.execute("SELECT * FROM facts WHERE doc_id = ?", (doc_id,))]
+
+
+def compare_facts(old: list[dict], new: list[dict]) -> dict:
+    """다시 추출하기 전에: 저장된 숫자와 새로 읽은 숫자가 같은가. 열쇠 = (재무제표, 항목, 연도, 개월 수)."""
+    key = lambda f: (f["statement"], f["item"], f["period"], f.get("months") or 12)  # noqa: E731
+    a, b = {key(f): f["value"] for f in old}, {key(f): f["value"] for f in new}
+    changed = sorted(k for k in a.keys() & b.keys() if abs(a[k] - b[k]) > 1e-9)
+    return {"same": len(a.keys() & b.keys()) - len(changed), "changed": [(k, a[k], b[k]) for k in changed],
+            "gone": sorted(a.keys() - b.keys()), "new": sorted(b.keys() - a.keys())}
+
+
 def main():
     parser = argparse.ArgumentParser()
     parser.add_argument("--doc", action="append", required=True)
     parser.add_argument("--parser", default="llamaparse")
     parser.add_argument("--llm", action="store_true", help="map unknown labels with the LLM (label_map.py)")
+    parser.add_argument("--compare", action="store_true",
+                        help="only compare with the stored numbers; save nothing (check before re-extracting)")
     args = parser.parse_args()
 
     mapper = None
@@ -803,16 +915,26 @@ def main():
         mapper = llm_mapper()
 
     for doc_id in args.doc:
-        chunks = load_chunks(chunks_path(get_doc(doc_id), args.parser))
-        facts, errors, gaps = extract_document(doc_id, chunks, mapper)
+        doc = get_doc(doc_id)
+        chunks = load_chunks(chunks_path(doc, args.parser))
+        facts, errors, gaps = extract_document(doc_id, chunks, mapper, fiscal_year=doc.get("fiscal_year"))
         for name in STATEMENTS:
             mine = [f for f in facts if f["statement"] == name]
-            print(f"{doc_id} {name.replace('_', ' ')}: {len(mine)} facts, "
-                  f"page {sorted({f['page'] for f in mine})}, periods {sorted({f['period'] for f in mine})}")
+            print(f"{doc_id} {name.replace('_', ' ')}: {len(mine)} facts, page {sorted({f['page'] for f in mine})}, "
+                  f"columns {[col_name(c) for c in sorted({col(f) for f in mine})]}")
         for e in errors:
             print(f"  [check] {e}")
         print("checks: OK" if not errors else f"checks: {len(errors)} failed")
         print("coverage: " + ("OK" if not gaps else "; ".join(gaps)))
+        if args.compare:
+            d = compare_facts(stored_facts(doc_id), facts)
+            print(f"compare with stored: same {d['same']}, changed {len(d['changed'])}, "
+                  f"gone {len(d['gone'])}, new {len(d['new'])}")
+            for k, before, after in d["changed"][:10]:
+                print(f"  [changed] {k}: {before:,.2f} -> {after:,.2f}")
+            for k in (d["gone"] + d["new"])[:10]:
+                print(f"  [{'gone' if k in d['gone'] else 'new'}] {k}")
+            continue
         if errors:  # 파이프라인과 같은 규칙: 검산이 틀린 숫자는 저장하지 않는다
             print(f"not saved: {doc_id}")
             continue

@@ -258,8 +258,14 @@ export type Detected = {
 
 export type UploadResult = { document: Doc; created: boolean; detected: Detected };
 
-export const docLabel = (d: Pick<Doc, "fiscal_year" | "doc_type"> & { title?: string | null }) =>
-  d.title || `FY${d.fiscal_year ?? "?"} ${d.doc_type}`;
+const MONTHS = ["Jan", "Feb", "Mar", "Apr", "May", "Jun", "Jul", "Aug", "Sep", "Oct", "Nov", "Dec"];
+/** 서버의 registry.doc_label과 같은 규칙: 'FY2025 10-K', 'FY2026 10-Q (Sep 2026)' (10-Q는 한 해에 세 개) */
+export const docLabel = (d: Pick<Doc, "fiscal_year" | "doc_type"> & { title?: string | null; period_end?: string | null }) => {
+  if (d.title) return d.title;
+  const base = `FY${d.fiscal_year ?? "?"} ${d.doc_type}`;
+  if (!d.doc_type.startsWith("10-Q") || !d.period_end) return base;
+  return `${base} (${MONTHS[Number(d.period_end.slice(5, 7)) - 1]} ${d.period_end.slice(0, 4)})`;
+};
 // 기본 제공 문서는 지우지 않는다. 처리 중인 문서도 지울 수 있다 = 업로드 취소 (decision 040)
 export const canDelete = (d: Doc) => d.file.startsWith("uploads/") && d.status !== "deleting";
 export const isWorking = (d: Doc) => d.status !== "ready" && d.status !== "failed";

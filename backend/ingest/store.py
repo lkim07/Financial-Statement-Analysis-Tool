@@ -35,7 +35,7 @@ CREATE TABLE IF NOT EXISTS companies (
 CREATE TABLE IF NOT EXISTS documents (
     doc_id             TEXT PRIMARY KEY,    -- 'lrcx-10k-fy2025'
     company_id         TEXT NOT NULL REFERENCES companies(company_id),
-    doc_type           TEXT NOT NULL,       -- '10-K' | 'DEF 14A'
+    doc_type           TEXT NOT NULL,       -- '10-K' | '10-Q' | 'DEF 14A'
     fiscal_year        INTEGER,
     period_end         TEXT,
     file               TEXT NOT NULL,

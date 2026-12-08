@@ -7,7 +7,7 @@ statement facts it was computed from (for highlights and grounding).
 
 Periods: each metric uses one 10-K, fiscal year Y and Y-1 from the same report (decision 023).
 `period_end` comes from the registry. Comparing companies whose fiscal years end months apart is
-allowed but flagged (`compare_periods`). TTM from 10-Qs is a later step.
+allowed but flagged (`compare_periods`). TTM from 10-Qs: ttm.py (Phase 10-6).
 
     uv run --project backend python backend/numbers/metrics.py --doc amat-10k-fy2025 --doc lrcx-10k-fy2025
 """
@@ -163,7 +163,10 @@ def company_metrics(facts: list[dict], doc: dict, year: int | None = None) -> di
 
 
 def _fact_ref(f: dict) -> dict:
-    return {k: f.get(k) for k in ("doc_id", "item", "label", "period", "value", "unit", "page", "chunk_id")}
+    ref = {k: f.get(k) for k in ("doc_id", "item", "label", "period", "value", "unit", "page", "chunk_id")}
+    if f.get("sources"):  # TTM 숫자: 계산 재료 (10-K 1년치, 10-Q 올해 누적, 10-Q 작년 누적)
+        ref["sources"] = f["sources"]
+    return ref
 
 
 def months_between(a: str, b: str) -> int:

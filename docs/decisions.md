@@ -6,6 +6,44 @@ Only choices with real alternatives are recorded here.
 
 ---
 
+## 048. Quarterly reports (10-Q) and trailing twelve months (Phase 10-6)
+
+**Context.** Comparing companies by fiscal year leaves periods up to six months apart (Lam ends in June,
+Valero in December), and results can change a lot in that gap: Valero's net margin was 1.9% for FY2025
+and 8.4% for the twelve months to September 2026. The principle chosen in 10-1: compare on TTM when every
+company has it, otherwise by fiscal year with the end dates shown.
+
+**Decision.**
+- Upload accepts 10-Q. The cover gives the quarter end date but not the fiscal quarter or year, so the
+  doc id uses the date (`vlo-10q-2026-09-30`; `fy2026` alone collides for three quarters a year) and the
+  fiscal year comes from the company's 10-K year end (Lam's September quarter is FY2027). Labels show the
+  month: `FY2026 10-Q (Sep 2026)`. Quarter numbers (Q3) are not used: they differ by company.
+- The router adds 10-Qs on top of the 10-K/proxy choice: quarter words, "latest" without annual words, or a
+  year only 10-Qs cover. Companies without 10-Qs route exactly as before.
+- Facts are keyed by (fiscal year, months): a 10-Q has 3- and 9-month columns for the same year, and a key
+  of year alone silently kept one. Column duration and end date are read from each header cell. The old
+  table was migrated in one transaction (old rows are 12-month 10-K figures), and re-extraction was compared
+  with the stored numbers before saving (AMAT 87, Lam 84, Valero 90: no changes).
+- TTM = latest 10-K full year + 10-Q year to date - the same period a year earlier (from the same 10-Q).
+  Totals only, because 10-Qs may reclassify prior-year detail; TTM results are re-checked against each other
+  (net income = pretax - tax, attributable = net income - NCI) and TTM is not used if a check fails.
+  TTM EPS is the sum of quarterly EPS, labeled as an approximation; share counts are the latest quarter's.
+  Growth rates are not computed on TTM (they need the TTM from a year earlier).
+- Metric tools take `basis` (auto, ttm, fiscal_year). Auto uses TTM only when every company has it;
+  comparisons never mix bases, and the reason is returned in `basis_note`. Naming a fiscal year selects
+  fiscal_year. TTM metric sources point to both the 10-K and the 10-Q rows.
+- Answers cite full chunk ids; when a model shortens one ("c0010"), code restores it only if exactly one
+  retrieved chunk matches.
+
+**Results.** Valero's 10-Q was read with the label mapping learned from its 10-K, without the LLM. Agent
+evaluation 17 questions x 3: all passed, including the new TTM question and the "latest fiscal year" question
+that must not switch to TTM.
+
+**Limits.** One 10-Q of one company so far. A company whose 10-Q is not the one right after its latest
+10-K gets no TTM. Prior-year reclassification of totals would make
+
+---
+
 ## 047. Compare screen: companies picked by checkbox, progress streamed, answer shown after checks (Phase 10-5)
 
 **Context.** The agent (10-3) worked only in the terminal. Users need to pick companies, see what the
