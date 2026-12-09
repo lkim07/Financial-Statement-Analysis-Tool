@@ -6,6 +6,37 @@ Only choices with real alternatives are recorded here.
 
 ---
 
+## 051. Closed beta: invite-only accounts, providers added in stages
+
+**Context.** Every question costs OpenAI tokens and every upload costs LlamaParse credits.
+Long term the app needs email/password, GitHub and Google sign-in.
+
+**Decision.** Stage 1 (closed beta): sign-up requires an invite code the owner issues.
+Users can upload (per-user quotas). Accounts are modeled as one user with many identities
+(provider + subject), so adding GitHub or Google later attaches to existing users.
+Later stages (open beta, early access) relax the invite gate; nothing in the data model
+changes.
+
+---
+
+## 050. Deploy on one server first, with swappable storage (Phase 11)
+
+**Context.** All state is local files (SQLite x2, Milvus Lite, PDFs, parse cache) and the app
+assumes one process (Milvus Lite lock, one worker). Expected users: tens, by invitation.
+
+**Decision.** Deploy one EC2 instance running Docker Compose. Data lives on an attached volume
+(EBS), never inside the container. PDFs move to S3 behind a small storage interface, so the
+other stores can later move to managed services (RDS, Zilliz Cloud / pgvector) without
+rewriting callers.
+
+**Rejected for now.** ECS Fargate / App Runner: needs every store moved out first, adds fixed
+monthly costs (database, load balancer), and buys scaling we do not need.
+
+**Consequences.** One server is a single point of failure: backups (EBS snapshots) are required.
+Moving to containers later is a storage migration, not a redesign.
+
+---
+
 ## 049. Answer history is stored on the server, as shown (Phase 10-7)
 
 **Context.** Refreshing the page lost every question and answer. Users expect to come back to an
