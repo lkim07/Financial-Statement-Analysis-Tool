@@ -6,6 +6,267 @@ Only choices with real alternatives are recorded here.
 
 ---
 
+## 049. Answer history is stored on the server, as shown (Phase 10-7)
+
+**Context.** Refreshing the page lost every question and answer. Users expect to come back to an
+answer without paying for (or waiting on) the LLM again.
+
+**Decision.**
+- `/ask` and `/compare/stream` save the response they send, in `data/app.db` (`answers` table).
+  The client never posts answers itself, so the saved answer cannot differ from the one shown.
+- Store the response as shown (not the question to re-run). Highlight boxes are PDF coordinates,
+  so they stay valid after reprocessing; recomputing could point at renumbered chunks.
+- Staleness: each answer keeps a `docs_key` (ready doc ids + `updated_at` of the companies involved).
+  If the key changed, the answer is stale: not restored on refresh, shown dimmed with ↻ in Recent,
+  and clicking it asks again. Renaming a document does not change the key.
+- Deleting a company folder deletes its answers, including comparisons that involve it.
+- The client checks the shape of a saved answer before drawing it (`showable`) and skips records
+  it cannot draw. An ErrorBoundary shows render errors instead of a blank page.
+
+**Consequences.** Refresh restores the last answer per folder and the last comparison, with no LLM
+call. Cost is a few KB of SQLite per answer. Saving failures never block the answer.
+
+---
+
+## 048. Quarterly reports (10-Q) and trailing twelve months (Phase 10-6)
+
+**Context.** Comparing companies by fiscal year leaves periods up to six months apart (Lam ends in June,
+Valero in December), and results can change a lot in that gap: Valero's net margin was 1.9% for FY2025
+and 8.4% for the twelve months to September 2026. The principle chosen in 10-1: compare on TTM when every
+company has it, otherwise by fiscal year with the end dates shown.
+
+**Decision.**
+- Upload accepts 10-Q. The cover gives the quarter end date but not the fiscal quarter or year, so the
+  doc id uses the date (`vlo-10q-2026-09-30`; `fy2026` alone collides for three quarters a year) and the
+  fiscal year comes from the company's 10-K year end (Lam's September quarter is FY2027). Labels show the
+  month: `FY2026 10-Q (Sep 2026)`. Quarter numbers (Q3) are not used: they differ by company.
+- The router adds 10-Qs on top of the 10-K/proxy choice: quarter words, "latest" without annual words, or a
+  year only 10-Qs cover. Companies without 10-Qs route exactly as before.
+- Facts are keyed by (fiscal year, months): a 10-Q has 3- and 9-month columns for the same year, and a key
+  of year alone silently kept one. Column duration and end date are read from each header cell. The old
+  table was migrated in one transaction (old rows are 12-month 10-K figures), and re-extraction was compared
+  with the stored numbers before saving (AMAT 87, Lam 84, Valero 90: no changes).
+- TTM = latest 10-K full year + 10-Q year to date - the same period a year earlier (from the same 10-Q).
+  Totals only, because 10-Qs may reclassify prior-year detail; TTM results are re-checked against each other
+  (net income = pretax - tax, attributable = net income - NCI) and TTM is not used if a check fails.
+  TTM EPS is the sum of quarterly EPS, labeled as an approximation; share counts are the latest quarter's.
+  Growth rates are not computed on TTM (they need the TTM from a year earlier).
+- Metric tools take `basis` (auto, ttm, fiscal_year). Auto uses TTM only when every company has it;
+  comparisons never mix bases, and the reason is returned in `basis_note`. Naming a fiscal year selects
+  fiscal_year. TTM metric sources point to both the 10-K and the 10-Q rows.
+- Answers cite full chunk ids; when a model shortens one ("c0010"), code restores it only if exactly one
+  retrieved chunk matches.
+
+**Results.** Valero's 10-Q was read with the label mapping learned from its 10-K, without the LLM. Agent
+evaluation 17 questions x 3: all passed, including the new TTM question and the "latest fiscal year" question
+that must not switch to TTM.
+
+**Limits.** One 10-Q of one company so far. A company whose 10-Q is not the one right after its latest
+10-K gets no TTM. Prior-year reclassification of totals would make
+
+---
+
+## 047. Compare screen: companies picked by checkbox, progress streamed, answer shown after checks (Phase 10-5)
+
+**Context.** The agent (10-3) worked only in the terminal. Users need to pick companies, see what the
+agent is doing during a 3-10 second run, and tell AI statements apart from code checks.
+
+**Decision.**
+- Companies are chosen with checkboxes, and the agent can see only the checked ones (the tools' company
+  enum). Typing a question auto-checks companies whose name, ticker or first name word appears, without
+  regard to case; a first word that is a common English word ("Applied") must be capitalized. This is a
+  string match in the browser, not an LLM, so it is instant and repeatable. A box the user unchecks stays
+  unchecked until the name leaves the question. Picking by LLM was rejected: evaluation t02 showed the model
+  substituting a similar company.
+- `POST /compare/stream` returns Server-Sent Events: progress events from the loop (`on_event`), then one
+  answer event. Answer text is not streamed token by token, because numbers and citations are checked
+  before the answer is shown. Unknown companies are rejected (400) before the agent runs.
+- Sources: chunks open the PDF and highlight the sentence's numbers plus the numbers the tools read from
+  that chunk (for a computed metric, its inputs, e.g. net income and revenue rows for net margin);
+  `<doc_id>:document` opens the cover page; `registry` has no PDF.
+- The answer shows code-added notes in a separate "System check" box, unavailable companies as chips,
+  inferred sentences with a dotted underline and a "calculated" badge, failed checks in a collapsible list,
+  and the tool trace under "How this answer was made".
+- Empty question boxes show an example as a placeholder; Tab or the right arrow accepts it.
+
+**Limits.** Stopping only stops waiting in the browser; the server finishes the current step. Company
+detection knows only registered companies, so an unregistered name is caught by the agent's `unavailable`
+field, not before sending.
+
+---
+
+## 046. Agent evaluation: tool choice, answer correctness, stability (Phase 10-4)
+
+**Context.** The agent's answers depend on choices the model makes (which tools, what status, what to
+compute). Tests with a fake LLM check the loop's rules, not those choices.
+
+**Decision.**
+- `evals/agent_questions.jsonl`: 16 questions in four kinds (single company, comparison, why, traps).
+  Each has required/forbidden tools, gold numbers (matched with rounding), phrases the answer must
+  contain, and allowed statuses.
+- `evals/eval_agent.py validate` checks the gold numbers against the tools themselves (no LLM) before
+  any run, so a wrong gold answer cannot pass silently. `run --repeat N` scores correctness, tool choice
+  and code checks per run, and reports questions whose status or tool set varies across runs.
+  `show` prints the failed runs (answer, citations, problems, trace).
+- When the model picks the wrong tool but the result must still be safe, code fixes the result
+  (e.g. a period warning when metrics were fetched per company) and the eval still counts the
+  wrong tool choice.
+
+**What the runs found and what changed.**
+- Two failures were bugs in our number check (ISO dates, "10-K", units only in a table heading), not
+  model errors.
+- The model computed EBITDA from searched text in 4-5 steps. Users ask for it, so EBITDA and EBITDA
+  margin became metrics computed by code, labeled "not reported" (1 step since). Other undefined metrics
+  are allowed only from tool numbers, labeled inferred, with the calculation and a "not reported" note.
+- The model answered about Valero when asked about Marathon (not registered), with correct Valero numbers,
+  so number and citation checks passed. Fixed with an instruction (worded generally, without eval names)
+  and an `unavailable` field that code turns into a partial status. 0 of 5 runs substituted after the
+  fix; that bounds the rate only loosely.
+- Gold answers changed twice after seeing results: t03 (EBITDA became a defined metric) and t05 (the
+  gold contradicted the policy already chosen: search can reach the balance sheet). Changing gold
+  because an answer looks plausible is not allowed; each change must follow a decision made separately.
+
+**Results.** First run 0.956 correct (15 questions × 3). Final run 1.0 correct, 1.0 tool choice,
+1.0 code checks (16 × 3); only t05 varied in status, between two allowed outcomes. The questions were
+also used to find and fix failures, so this is a score on a tuned set; a held-out set (new questions
+or an unseen company, written after the prompt is frozen) is needed to estimate real accuracy.
+Results from different question sets are not directly comparable.
+
+**Limits.** 16 questions on 3 companies; prompt and gold were written by the same people who saw the
+data. A company-name check against a list of public companies (e.g. SEC tickers) would catch
+substitutions in code; it is in the backlog.
+
+---
+
+## 045. Agent loop: bounded steps, tools off at the limit, answers checked by code (Phase 10-3)
+
+**Context.** The comparison agent calls tools in a loop until it answers. Without limits it can loop
+(e.g. searching again and again), and without checks its answer can contain numbers or citations that
+no tool returned.
+
+**Decision.**
+- `backend/agent/loop.py` runs: LLM with tools -> execute calls -> send results back -> repeat until the
+  LLM answers. Conversation state is kept by the API (`previous_response_id`); each turn sends only the
+  new tool results.
+- Three stops: at most 6 tool steps (predictable cost), an identical repeated call is not executed again
+  (the most common loop), and a 60-second budget as a last resort. At a stop, tools are turned off
+  (`tool_choice="none"`) and the model answers from the results it has; the answer is marked partial even
+  if the model says answered.
+- The final answer is structured (status, sentences with citations and an inferred flag, missing), like
+  the RAG answers (Phase 7).
+- Code checks every answer:
+  - citations must be chunk ids (or a document's `period_source`) that some tool returned;
+  - every number must appear in a tool result, rounded to the digits written ("$1.1 billion" matches
+    1,131 millions), including numbers in retrieved text;
+  - numbers in inferred sentences may also be one step computed from two tool numbers (difference,
+    sum, ratio, percent, change). Inferred sentences are not exempt from checking.
+- Values that are not reported cite the statement that has no such line (`checked`); fiscal year end
+  dates cite the document (`<doc_id>:document`), so the model never needs to invent a chunk id.
+- The loop returns a trace (step, tool, arguments, time, repeated, error) for the UI and for evaluation.
+
+**Observed (first runs).** Tool choice matched expectations (compare_metrics once; explain_change then
+search_filing for "why"). The first number check produced false alarms (text numbers, rounding, dates);
+the model invented a chunk id when a fact (period end) had no citable source. Both fixed and covered by
+tests. Status is not stable across runs (partial vs answered for a comparison with a missing value).
+
+**Limits.** The one-step derivation check gets permissive as tool results grow (more pairs, more chance
+matches), so it catches clearly invented numbers, it does not prove a calculation. A stricter option is
+to have the model return each calculation as an expression that code evaluates.
+
+---
+
+## 044. Agent tools: few, narrow, and never raising (Phase 10-2)
+
+**Context.** The comparison agent (10-3) answers by calling tools. Tool design decides most of the
+agent's quality: what the LLM can ask for, what it sees, and how it recovers from mistakes.
+
+**Decision.**
+- Five tools in `backend/agent/tools.py`: `list_companies`, `get_metrics`, `compare_metrics`,
+  `explain_change`, `search_filing`. Few tools, because selection accuracy drops as tools are added
+  (measured in 10-4).
+- Tools return computed metrics and bridges, never raw facts, so the LLM reads numbers instead of
+  recomputing them (decision 042). Every number carries doc_id, page, and chunk_id for highlighting.
+- Inputs are narrowed by strict JSON schemas: company ids are an enum of the companies registered now,
+  metric names an enum of the 13 definitions. The code checks them again.
+- `call_tool` never raises. Errors come back as data with a hint to fix the call (known companies,
+  known metrics, available fiscal years), so the loop can continue and the LLM can retry.
+- A missing value is returned as null with its reason, not dropped, so the LLM does not fill it from memory.
+- `compare_metrics` exists, although `get_metrics` per company gives the same numbers, so the fiscal
+  period warning is always attached to comparisons. It reports the mismatch; aligning periods (TTM) is 10-6.
+- Data access is injected through a `Context` (documents, facts loader, search), so tools are tested
+  without an LLM, Milvus, or the database. The company boundary (decisions 033/036) holds because a tool
+  can only see companies in the context.
+
+---
+
+## 043. Unknown statement labels are mapped by an LLM and accepted only by checks (Phase 10-1b)
+
+**Context.** The hand-written label dictionary worked for AMAT and Lam but recognized only 3 labels in
+Valero's 10-K. Valero has no gross profit line, splits cost of sales into four lines, reports impairment
+and depreciation as separate operating lines, and has noncontrolling interests. Hand-adding synonyms for
+every new company does not scale.
+
+**Decision.**
+- Statements are found by content signatures (revenue, net income, per share, shares; operating activities,
+  capex, net income), judged per page together with the pages the table continues onto, until the table's
+  last line (shares / cash at end of period) appears.
+- Labels in the hand dictionary are used first. For the rest, the LLM answers only "which canonical key is
+  this label, or none". It never reads or produces numbers; code reads the values from the table.
+- A proposal is screened before it is tried: the key must exist for that statement, the label must contain
+  a word typical of the key (`KEY_HINTS`), and one key may take only one label (except cost components).
+- The screened mapping is accepted only if all income statement checks, the cross-statement net income
+  check, and the coverage check pass. Accepted mappings are saved to `data/label_map.json` and reused
+  without the LLM; nothing is saved when a mapping is rejected.
+- Signs of tax, interest, and noncontrolling interests are decided by arithmetic, not by label.
+- Checks were generalized: operating income = revenue - cost of revenue - each operating expense line;
+  cost of revenue = sum of its components; attributable net income = net income - noncontrolling interests.
+  These hold for AMAT, Lam, and Valero.
+- Capital expenditures for Valero use the company's own capex line only (excluding VIE capex and
+  turnaround costs).
+
+**Why the keyword guard.** Checks cannot see which line a number went into: swapping G&A and other
+operating expenses passes the operating income check because both are subtracted. The experiment
+confirmed it (checks OK, guard rejected 2).
+
+**Experiment (Valero FY2025).** LLM vs hand truth: 25/25 mapped labels and 56/56 "no key" labels correct;
+guard rejected 0; checks and coverage passed. Limits: one document, and both the prompt and the truth
+were written after looking at this document, so this shows the pipeline works, not that the LLM
+generalizes. A fair test needs a fixed prompt and an unseen company (planned for 10-4).
+
+**Risks.** The cash flow statement has no sum check. A wrong but plausible row (e.g. the excise tax on
+buybacks, -28, instead of the buybacks, -2,598) passes the guard, uniqueness, and coverage. Mitigation
+for later: magnitude checks against the financing total, and review of new entries in `label_map.json`.
+
+---
+
+## 042. Metrics are computed by code, with their period and inputs attached (Phase 10-1)
+
+**Context.** Phase 10 compares companies. An agent that answers "which company is more profitable" needs
+numbers that mean the same thing across companies. LLMs are unreliable at arithmetic and at noticing that
+two numbers cover different periods.
+
+**Decision.**
+- A metrics layer (`backend/numbers/metrics.py`) computes every ratio from the facts table. The LLM never
+  computes a metric; it only reads metrics returned by tools.
+- Each metric carries its value, unit, company, document, fiscal year, period end date, and the input facts
+  (with page and chunk) it was computed from, so every number can be traced back to the PDF.
+- A metric that cannot be computed is `None` with a reason: `not_reported` (e.g. R&D for a refiner) or
+  `not_meaningful` (e.g. growth from a loss). It is never treated as zero.
+- When a definition is approximated, the metric carries a note (e.g. gross margin computed as revenue minus
+  reported cost of revenue when there is no gross profit line).
+- Net margin and EPS use net income attributable to the company's stockholders when it is reported.
+- `compare_periods` warns when fiscal years end more than 3 months apart: ratios are still comparable,
+  growth rates cover different months.
+
+**Alternatives.** Let the LLM compute ratios from raw facts (rejected: unverifiable arithmetic, silent
+period mismatch). Store precomputed metrics in the database (rejected for now: they are cheap to compute
+and would go stale when extraction changes).
+
+**Consequences.** Comparison answers are only as good as the facts table; the period policy (TTM from
+10-Qs, fiscal year with end date as fallback) comes in 10-6.
+
+---
+
 ## 041 Proxy statements can be uploaded
 
 Date: 2026-12-01

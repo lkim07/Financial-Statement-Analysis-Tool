@@ -35,9 +35,20 @@ def get_doc(doc_id: str) -> dict:
         return doc
 
 
+MONTHS = ["Jan", "Feb", "Mar", "Apr", "May", "Jun", "Jul", "Aug", "Sep", "Oct", "Nov", "Dec"]
+
+
 def doc_label(doc: dict) -> str:
-    """사람이 읽는 짧은 이름. 인용에 붙는다: 'FY2025 10-K'"""
-    return f"FY{doc['fiscal_year']} {doc['doc_type']}"
+    """사람이 읽는 짧은 이름. 인용에 붙는다: 'FY2025 10-K', 'FY2026 10-Q (Sep 2026)'
+
+    10-Q는 한 회계연도에 세 개라서 결산 월을 붙인다. 분기 번호(Q3)는 쓰지 않는다: 표지에 없고,
+    회계연도가 달력과 다른 회사(Lam: 9월 = 1분기)에서 헷갈린다. 결산 월은 누구에게나 같은 뜻이다.
+    """
+    label = f"FY{doc['fiscal_year']} {doc['doc_type']}"
+    if doc["doc_type"].startswith("10-Q") and doc.get("period_end"):
+        year, month = doc["period_end"][:4], int(doc["period_end"][5:7])
+        label += f" ({MONTHS[month - 1]} {year})"
+    return label
 
 
 def doc_title(doc: dict) -> str:

@@ -36,6 +36,15 @@ DRIVER_QUERIES = {
     "sg_a": "Selling, general and administrative expenses {dir} primarily due to employee-related costs",
     "restructuring": "Restructuring charges related to workforce reduction and severance",
     "interest_expense": "Interest expense {dir} due to changes in outstanding debt and senior notes",
+    # 매출총이익 줄이 없는 회사(Valero): 매출과 매출원가가 각각 막대다 (bridge.NO_GROSS_PROFIT)
+    "net_revenue": "Revenues {dir} primarily due to changes in sales volumes and market prices",
+    "cost_of_products_sold": "Cost of sales {dir} primarily due to changes in the cost of materials, "
+                             "feedstock prices and volumes",
+    "impairment": "Impairment loss recognized on long-lived assets or goodwill",
+    "depreciation_amortization": "Depreciation and amortization expense {dir} primarily due to "
+                                 "changes in property, plant and equipment",
+    "other_operating_expenses": "Other operating expenses {dir} compared to the prior year",
+    "noncontrolling_interests": "Net income attributable to noncontrolling interests {dir}",
     # EPS 브리지의 주식 수 효과
     "shares_diluted": "Weighted average shares outstanding {dir} primarily due to repurchases of common stock "
                       "under the stock repurchase program",
@@ -98,9 +107,17 @@ def select_drivers(bridge: dict, coverage: float = 0.8, min_drivers: int = 1, ma
     return chosen
 
 
+# 템플릿이 없는 항목(새 회사의 새 막대)은 그 행의 라벨로 만든다: 검색어 하나 때문에 질문 전체가 죽으면 안 된다
+GENERIC_QUERY = "{label} {dir} compared to the prior year primarily due to"
+
+
 def driver_query(driver: dict) -> str:
     direction = "increased" if driver["current"] > driver["prior"] else "decreased"
-    return DRIVER_QUERIES[driver["item"]].format(dir=direction)
+    template = DRIVER_QUERIES.get(driver["item"])
+    if template is None:
+        label = str(driver.get("label") or driver["item"].replace("_", " ")).split(": ")[-1]
+        return GENERIC_QUERY.format(label=label, dir=direction)
+    return template.format(dir=direction)
 
 
 def plan(question: str, registry: list[dict], coverage: float = 0.8, facts_loader=load_facts) -> dict | None:

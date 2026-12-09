@@ -24,13 +24,36 @@ NET_INCOME_BRIDGE = [
     (-1, "general_admin"),
     (-1, "sg_a"),  # 판관비를 한 줄로 적는 회사 (Lam). AMAT는 위의 두 줄
     (-1, "restructuring"),
+    (-1, "impairment"),  # 아래 셋은 Valero (Phase 10-1b)
+    (-1, "depreciation_amortization"),
+    (-1, "other_operating_expenses"),
     (-1, "interest_expense"),
     (+1, "other_income_net"),
     (-1, "tax_provision"),
+    (-1, "noncontrolling_interests"),  # 목표가 '지배주주 몫 순이익'일 때만 (아래 bridge_items)
 ]
+# 매출총이익 줄이 없는 회사(Valero): 매출총이익 막대 대신 매출과 매출원가 막대 두 개
+NO_GROSS_PROFIT = [(+1, "net_revenue"), (-1, "cost_of_products_sold")]
 # 행이 없는 해(또는 그런 행이 없는 회사)에는 0. 두 해 모두 없으면 막대를 만들지 않는다.
 # 빠뜨려도 안전한 이유: 아래에서 기여도의 합이 순이익 변화와 같은지 검사한다
-OPTIONAL = {"restructuring", "marketing_selling", "general_admin", "sg_a", "interest_expense"}
+OPTIONAL = {"rd_e", "restructuring", "marketing_selling", "general_admin", "sg_a", "interest_expense",
+            "impairment", "depreciation_amortization", "other_operating_expenses", "noncontrolling_interests"}
+
+
+def target_item(by_key: dict, year: int, prev: int) -> str:
+    """브리지가 설명할 순이익. 비지배지분이 있는 회사는 '지배주주 몫' (EPS의 분자도 이것이다)."""
+    if ("net_income_attributable", year) in by_key and ("net_income_attributable", prev) in by_key:
+        return "net_income_attributable"
+    return "net_income"
+
+
+def bridge_items(by_key: dict, year: int, prev: int) -> list[tuple[int, str]]:
+    items = list(NET_INCOME_BRIDGE)
+    if not (("gross_profit", year) in by_key and ("gross_profit", prev) in by_key):
+        items = NO_GROSS_PROFIT + items[1:]
+    if target_item(by_key, year, prev) == "net_income":
+        items = [(s, i) for s, i in items if i != "noncontrolling_interests"]
+    return items
 
 
 def load_facts(doc_id: str, db_path: Path = DB_PATH) -> list[dict]:
@@ -60,7 +83,8 @@ def net_income_bridge(facts: list[dict], year: int | None = None) -> dict:
         raise KeyError(f"missing {item} {period}")
 
     drivers = []
-    for sign, item in NET_INCOME_BRIDGE:
+    target = target_item(by_key, year, prev)
+    for sign, item in bridge_items(by_key, year, prev):
         if item in OPTIONAL and (item, year) not in by_key and (item, prev) not in by_key:
             continue
         current, before = value(item, year), value(item, prev)
@@ -75,7 +99,7 @@ def net_income_bridge(facts: list[dict], year: int | None = None) -> dict:
             "chunk_id": fact["chunk_id"] if fact else None,
         })
 
-    ni_now, ni_before = value("net_income", year), value("net_income", prev)
+    ni_now, ni_before = value(target, year), value(target, prev)
     total = sum(d["contribution"] for d in drivers)
     change = ni_now - ni_before
     if abs(total - change) > 1.0:  # 반올림 허용 1
@@ -85,6 +109,7 @@ def net_income_bridge(facts: list[dict], year: int | None = None) -> dict:
         "doc_id": facts[0]["doc_id"],
         "year": year,
         "prior_year": prev,
+        "target": target,  # 'net_income' 또는 'net_income_attributable'
         "net_income": ni_now,
         "net_income_prior": ni_before,
         "change": change,
@@ -112,7 +137,8 @@ def eps_bridge(facts: list[dict], year: int | None = None) -> dict:
             raise KeyError(f"missing {item} {period}")
         return by_key[(item, period)]["value"]
 
-    ni1, ni0 = get("net_income", year), get("net_income", prev)
+    target = target_item(by_key, year, prev)  # EPS의 분자는 지배주주 몫 순이익
+    ni1, ni0 = get(target, year), get(target, prev)
     s1, s0 = get("shares_diluted", year), get("shares_diluted", prev)
 
     ni_first = (ni1 - ni0) / s0, ni1 / s1 - ni1 / s0          # 순이익 먼저, 주식 수 나중
@@ -126,12 +152,12 @@ def eps_bridge(facts: list[dict], year: int | None = None) -> dict:
         raise ValueError(f"EPS bridge does not match reported EPS: computed {computed:+.3f} vs reported {reported:+.2f}")
 
     repurchases = cash.get(("share_repurchases", year))
-    used = [by_key[(i, p)] for i in ("net_income", "shares_diluted", "eps_diluted") for p in (year, prev)]
+    used = [by_key[(i, p)] for i in (target, "shares_diluted", "eps_diluted") for p in (year, prev)]
     return {
         "doc_id": income[0]["doc_id"], "year": year, "prior_year": prev,
         "eps": get("eps_diluted", year), "eps_prior": get("eps_diluted", prev),
         "reported_change": reported, "computed_change": computed,
-        "net_income": ni1, "net_income_prior": ni0, "shares": s1, "shares_prior": s0,
+        "target": target, "net_income": ni1, "net_income_prior": ni0, "shares": s1, "shares_prior": s0,
         "effects": {
             "net_income": ni_effect,
             "shares": share_effect,

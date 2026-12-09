@@ -247,7 +247,7 @@ export function Folders(props: Props) {
       {current && (
         <>
           <h2>Documents</h2>
-          {docs.length === 0 && <p className="hint">No documents yet. Upload a 10-K or a proxy (DEF 14A) PDF.</p>}
+          {docs.length === 0 && <p className="hint">No documents yet. Upload a 10-K, 10-Q or proxy (DEF 14A) PDF.</p>}
           {current.deleting ? <p className="warn">Deleting this folder…</p> : null}
           <ul className="doc-list">
             {docs.map((d) => {
@@ -342,12 +342,13 @@ export function Folders(props: Props) {
                         <button type="button" className="link small" onClick={() => setEditing(null)}>Cancel</button>
                       ) : (
                         <>
-                          {d.status === "failed" && (
-                            <button type="button" className="link small" disabled={busy}
-                                    onClick={() => run(async () => { await retryDoc(d.doc_id); onChanged(d.company_id); })}>
-                              Retry
-                            </button>
-                          )}
+                          {/* failed: 다시 시도. ready: 처리 규칙(추출 등)이 바뀐 뒤 다시 처리. 파싱은 캐시라 비용이 없다 */}
+                          <button type="button" className="link small" disabled={busy}
+                                  title={d.status === "failed" ? "Process this document again"
+                                    : "Process again with the current rules (no new parsing cost)"}
+                                  onClick={() => run(async () => { await retryDoc(d.doc_id); onChanged(d.company_id); })}>
+                            {d.status === "failed" ? "Retry" : "Reprocess"}
+                          </button>
                           <button type="button" className="link small" onClick={() => edit({ kind: "doc-name", id: d.doc_id }, d.title ?? "")}>Rename</button>
                           <button type="button" className="link small" onClick={() => edit({ kind: "doc-year", id: d.doc_id }, String(d.fiscal_year ?? ""))}>Wrong year?</button>
                           {canDelete(d) && !movingTo[d.doc_id] && companies.filter((c) => !c.deleting).length > 1 && (
@@ -370,7 +371,7 @@ export function Folders(props: Props) {
           </ul>
 
           <label className={`upload${busy ? " disabled" : ""}`}>
-            + Upload a 10-K or proxy PDF
+            + Upload a 10-K, 10-Q or proxy PDF
             <span className="small-hint">or drag it here</span>
             <input type="file" accept="application/pdf" disabled={busy} hidden
                    onChange={(e) => {

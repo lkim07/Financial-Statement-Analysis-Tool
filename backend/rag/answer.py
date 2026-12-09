@@ -32,7 +32,8 @@ FIELDS = ["text", "page", "heading", "locations", "doc_id", "doc_label"]
 
 class Sentence(BaseModel):
     text: str = Field(description="One sentence of the answer.")
-    citations: list[str] = Field(description="IDs of the context chunks that support this sentence, e.g. ['c0123'].")
+    citations: list[str] = Field(description="Full IDs of the context chunks that support this sentence, exactly as "
+                                             "shown in brackets, e.g. ['amat-10k-fy2025:c0123'].")
     inferred: bool = Field(description="True if the sentence is your own inference or calculation, not stated in the chunks.")
 
 
@@ -139,7 +140,28 @@ def generate(question: str, chunks: list[dict], llm: OpenAI, model: str) -> Answ
         input=f"Context:\n\n{build_context(chunks)}\n\nQuestion: {question}",
         text_format=Answer,  # Pydantic 모델을 넘기면 SDK가 JSON 스키마로 바꿔 형식을 강제한다
     )
-    return response.output_parsed
+    return resolve_citations(response.output_parsed, chunks)
+
+
+def resolve_citations(answer: Answer, chunks: list[dict]) -> Answer:
+    """모델이 id 앞부분을 떼고 'c0010'만 적었을 때: 받은 청크 중 그걸로 끝나는 id가 딱 하나면 그 id로 고친다.
+
+    실제로 있었다 (Phase 10-6): 10-Q의 긴 id('vlo-10q-2026-09-30:c0010')를 모델이 줄여 적어서, 맞는 답의 인용이
+    전부 'unknown chunk'가 됐다. 하나로 정해질 때만 고친다: 두 문서에 같은 c0010이 있으면 그대로 두고
+    validate()가 문제로 알린다 (어느 문서인지 추측하지 않는다).
+    """
+    if answer is None:
+        return answer
+    known = {c["chunk_id"] for c in chunks}
+    for s in answer.sentences:
+        fixed = []
+        for cid in s.citations:
+            if cid not in known:
+                matches = [k for k in known if k.endswith(f":{cid}")]
+                cid = matches[0] if len(matches) == 1 else cid
+            fixed.append(cid)
+        s.citations = list(dict.fromkeys(fixed))
+    return answer
 
 
 # ---------- 4. 검증: LLM을 믿지 않고 코드로 확인한다 ----------

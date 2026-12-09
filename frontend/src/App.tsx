@@ -4,28 +4,52 @@
 // 두 탭은 숨기기만 하고 없애지 않는다: 탭을 오가도 고른 막대, 질문, 답변이 그대로 남는다.
 // 가운데 경계선은 끌어서(또는 키보드 ←/→) 두 칸의 폭을 바꾼다. 마지막 폭은 브라우저에 기억해 둔다.
 //
+// Phase 10-5: Compare 탭. 폴더와 상관없이 여러 회사를 고른다 (답은 하나만 둔다: 폴더마다가 아니다).
+//
 // Phase 9: 왼쪽 끝에 회사 폴더. 화면의 모든 것(문서, 대시보드, 질문)은 "지금 고른 폴더"의 것이다.
 // - 처리 중인 문서의 폴링은 여기(App)에서 한다: 다른 폴더로 옮겨도 계속되고, 끝나면 배지가 바뀐다.
 // - 답변은 폴더마다 따로 둔다: Lam에서 보낸 질문의 답이 AMAT 화면에 뜨지 않고, Lam으로 돌아오면 거기 있다.
 import { useCallback, useEffect, useRef, useState } from "react";
 import type { PointerEvent as ReactPointerEvent } from "react";
 import { AnswerPanel } from "./AnswerPanel";
-import { ApiError, ask, docLabel, isWorking, listCompanies, listCompanyDocs } from "./api";
-import type { AskResponse, Company, Doc, Source } from "./api";
+import {
+  ApiError, ask, docLabel, getAnswer, isWorking, listAnswers, listCompanies, listCompanyDocs, streamCompare,
+} from "./api";
+import type { AskResponse, Company, CompareResponse, Doc, SavedAnswer, Source } from "./api";
+import { ComparePanel } from "./ComparePanel";
+import type { CompareState } from "./ComparePanel";
 import { Dashboard } from "./Dashboard";
 import { Folders } from "./Folders";
 import { PdfViewer } from "./PdfViewer";
 import "./App.css";
 
-type Tab = "dashboard" | "ask";
+type Tab = "dashboard" | "ask" | "compare";
+const EMPTY_COMPARE: CompareState = { answer: null, selected: null, loading: false, error: null, events: [],
+                                      saved: [], savedAt: null };
 type Toast = { id: number; text: string; kind: "ready" | "failed"; companyId: string };
 const TOAST_MS = 8000;
-type AskState = { answer: AskResponse | null; selected: string | null; loading: boolean; error: string | null };
-const EMPTY_ASK: AskState = { answer: null, selected: null, loading: false, error: null };
+// saved: 이 폴더의 답변 기록 (서버). savedAt: 지금 보이는 답이 저장된 답이면 그 시각 (Phase 10-7)
+type AskState = { answer: AskResponse | null; selected: string | null; loading: boolean; error: string | null;
+                  saved: SavedAnswer[] | null; savedAt: string | null };
+const EMPTY_ASK: AskState = { answer: null, selected: null, loading: false, error: null, saved: null, savedAt: null };
+
+/** 답에서 처음 열 출처: 첫 문장의 첫 출처 (PDF가 없는 registry는 건너뛴다) */
+function firstSource(answer: { sentences?: { citations?: string[] }[]; sources?: Record<string, Source> }): string | null {
+  const sources = answer.sources ?? {};
+  return (answer.sentences ?? []).flatMap((s) => s.citations ?? [])
+    .find((c) => sources[c] && sources[c].kind !== "registry") ?? null;
+}
+// 저장된 답을 화면이 그릴 수 있나. 모양이 다른 기록 하나가 앱 전체를 흰 화면으로 만들면 안 된다:
+// 그릴 수 없는 기록은 복원하지 않고 건너뛴다 (열려고 누르면 오류 문구만)
+function showable(r: unknown): boolean {
+  const a = r as { sentences?: unknown; sources?: unknown } | null;
+  return !!a && Array.isArray(a.sentences) && typeof a.sources === "object" && a.sources !== null;
+}
 const POLL_MS = 3000;
 const RETRY_MS = 3000; // 서버에 닿지 않을 때 다시 시도하는 간격
 const SPLIT_KEY = "split-left-pct";
 const COMPANY_KEY = "company";
+const TAB_KEY = "tab";
 const SIDE_KEY = "folders-width"; // 사이드바 폭(px). 0이면 접힘
 const SIDE_MIN = 150, SIDE_MAX = 360, SIDE_DEFAULT = 190;
 const clampSide = (v: number) => Math.min(Math.max(v, SIDE_MIN), SIDE_MAX);
@@ -49,7 +73,19 @@ function saved(key: string): string | null {
 }
 
 export default function App() {
-  const [tab, setTab] = useState<Tab>("dashboard");
+  // 새로고침해도 보던 탭으로 (Phase 10-7). 처음 여는 사람은 대시보드
+  const [tab, setTabState] = useState<Tab>(() => {
+    const t = saved(TAB_KEY);
+    return t === "ask" || t === "compare" || t === "dashboard" ? t : "dashboard";
+  });
+  const setTab = (t: Tab) => {
+    setTabState(t);
+    try {
+      localStorage.setItem(TAB_KEY, t);
+    } catch {
+      /* 기억하지 못해도 괜찮다 */
+    }
+  };
   const [companies, setCompanies] = useState<Company[]>([]);
   const [companyId, setCompanyId] = useState<string | null>(() => saved(COMPANY_KEY));
   const [docsByCompany, setDocsByCompany] = useState<Record<string, Doc[]>>({});
@@ -66,6 +102,8 @@ export default function App() {
   const mainRef = useRef<HTMLElement>(null);
   const dragging = useRef(false);
   const askSeq = useRef<Record<string, number>>({}); // 폴더마다 마지막으로 보낸 질문 번호
+  const [compare, setCompare] = useState<CompareState>(EMPTY_COMPARE);
+  const compareAbort = useRef<AbortController | null>(null);
 
   // ---- 폴더와 문서 목록 ----
   const refreshCompanies = useCallback(() =>
@@ -189,10 +227,101 @@ export default function App() {
       const result = await ask(question, cid);
       if (askSeq.current[cid] !== seq) return; // 같은 폴더에서 그 뒤에 또 물었다: 옛 답은 버린다
       // 첫 문장의 첫 출처를 바로 연다: 질문하자마자 근거가 보이게
-      setAsk(cid, { answer: result, loading: false,
+      setAsk(cid, { answer: result, loading: false, savedAt: null,
                     selected: result.sentences.find((s) => s.citations.length)?.citations[0] ?? null });
+      loadSaved(cid, false); // 방금 저장된 답이 기록 목록에 생긴다
     } catch (e) {
       if (askSeq.current[cid] === seq) setAsk(cid, { loading: false, error: e instanceof Error ? e.message : String(e) });
+    }
+  };
+
+  // ---- 회사 비교: 진행 이벤트를 받는 대로 타임라인에 쌓고, 마지막에 답 하나 ----
+  const onCompare = async (question: string, companyIds: string[]) => {
+    compareAbort.current?.abort(); // 앞 질문이 아직 돌고 있으면 그만 받는다
+    const controller = new AbortController();
+    compareAbort.current = controller;
+    setCompare((prev) => ({ ...EMPTY_COMPARE, saved: prev.saved, loading: true }));
+    try {
+      await streamCompare(question, companyIds, (e) => {
+        if (controller.signal.aborted) return;
+        if (e.type === "answer") {
+          setCompare((prev) => ({ ...prev, answer: e.answer, selected: firstSource(e.answer), loading: false,
+                                  savedAt: null }));
+          loadCompareSaved(false);
+        } else if (e.type === "error") {
+          setCompare((prev) => ({ ...prev, error: e.message, loading: false }));
+        } else {
+          setCompare((prev) => ({ ...prev, events: [...prev.events, e] }));
+        }
+      }, controller.signal);
+      // 이벤트 없이 연결이 끝났다 (서버 재시작 등)
+      setCompare((prev) => (prev.loading ? { ...prev, loading: false, error: "The connection closed before an answer." } : prev));
+    } catch (e) {
+      if (controller.signal.aborted) return; // 사용자가 멈췄다
+      setCompare((prev) => ({ ...prev, loading: false, error: e instanceof Error ? e.message : String(e) }));
+    }
+  };
+  const stopCompare = () => {
+    compareAbort.current?.abort();
+    // 서버의 에이전트는 이번 단계를 마칠 때까지 돈다: 화면만 기다리기를 멈춘다
+    setCompare((prev) => ({ ...prev, loading: false, error: "Stopped." }));
+  };
+
+  // ---- 답변 기록 (Phase 10-7): 새로고침해도 마지막 답이 남는다 ----
+  // restore: 이 폴더에 보이는 답이 없으면, 문서가 바뀌지 않은 가장 최근 답을 다시 보여 준다 (LLM 없이)
+  const loadSaved = useCallback((cid: string, restore: boolean) => {
+    listAnswers("ask", cid).then(async (list) => {
+      setAsks((prev) => ({ ...prev, [cid]: { ...(prev[cid] ?? EMPTY_ASK), saved: list } }));
+      const latest = list.find((s) => !s.stale);
+      if (!restore || !latest) return;
+      const r = await getAnswer<AskResponse>(latest.id);
+      if (!showable(r.response)) { console.warn("saved answer cannot be shown:", latest.id, r.response); return; }
+      setAsks((prev) => {
+        const cur = prev[cid] ?? EMPTY_ASK;
+        if (cur.answer || cur.loading) return prev; // 그사이 사용자가 물었다
+        return { ...prev, [cid]: { ...cur, answer: r.response, selected: firstSource(r.response), savedAt: r.created_at } };
+      });
+    }).catch(() => { /* 기록을 못 읽어도 질문은 된다 */ });
+  }, []);
+
+  useEffect(() => {
+    if (companyId && !asks[companyId]?.saved) loadSaved(companyId, true);
+  }, [companyId, asks, loadSaved]);
+
+  const openSaved = async (cid: string, id: number) => {
+    try {
+      const r = await getAnswer<AskResponse>(id);
+      if (!showable(r.response)) throw new Error(`Saved answer ${id} cannot be shown. Ask the question again.`);
+      setAsk(cid, { answer: r.response, selected: firstSource(r.response), savedAt: r.created_at, error: null });
+    } catch (e) {
+      setAsk(cid, { error: e instanceof Error ? e.message : String(e) });
+    }
+  };
+
+  const loadCompareSaved = useCallback((restore: boolean) => {
+    listAnswers("compare").then(async (list) => {
+      setCompare((prev) => ({ ...prev, saved: list }));
+      const latest = list.find((s) => !s.stale);
+      if (!restore || !latest) return;
+      const r = await getAnswer<CompareResponse>(latest.id);
+      if (!showable(r.response)) { console.warn("saved comparison cannot be shown:", latest.id, r.response); return; }
+      setCompare((prev) => (prev.answer || prev.loading ? prev
+        : { ...prev, answer: r.response, selected: firstSource(r.response), savedAt: r.created_at }));
+    }).catch(() => { /* 기록을 못 읽어도 비교는 된다 */ });
+  }, []);
+
+  useEffect(() => {
+    loadCompareSaved(true);
+  }, [loadCompareSaved]);
+
+  const openCompareSaved = async (id: number) => {
+    try {
+      const r = await getAnswer<CompareResponse>(id);
+      if (!showable(r.response)) throw new Error(`Saved comparison ${id} cannot be shown. Ask the question again.`);
+      setCompare((prev) => ({ ...prev, answer: r.response, selected: firstSource(r.response), savedAt: r.created_at,
+                              error: null, events: [] }));
+    } catch (e) {
+      setCompare((prev) => ({ ...prev, error: e instanceof Error ? e.message : String(e) }));
     }
   };
 
@@ -217,7 +346,8 @@ export default function App() {
   const current = (companyId && asks[companyId]) || EMPTY_ASK;
   const askSource = current.answer && current.selected ? (current.answer.sources[current.selected] ?? null) : null;
   const dashSource = (companyId && dashSources[companyId]) || null;
-  const source = tab === "ask" ? askSource : dashSource;
+  const compareSource = compare.answer && compare.selected ? (compare.answer.sources[compare.selected] ?? null) : null;
+  const source = tab === "ask" ? askSource : tab === "compare" ? compareSource : dashSource;
   const docs = (companyId && docsByCompany[companyId]) || [];
   const companyName = companies.find((c) => c.company_id === companyId)?.name ?? "";
 
@@ -228,6 +358,7 @@ export default function App() {
         <nav>
           <button type="button" className={tab === "dashboard" ? "active" : ""} onClick={() => setTab("dashboard")}>Dashboard</button>
           <button type="button" className={tab === "ask" ? "active" : ""} onClick={() => setTab("ask")}>Ask</button>
+          <button type="button" className={tab === "compare" ? "active" : ""} onClick={() => setTab("compare")}>Compare</button>
         </nav>
       </header>
       {offline && <p className="offline">Cannot reach the API server. Retrying every few seconds…</p>}
@@ -285,7 +416,14 @@ export default function App() {
           <div hidden={tab !== "ask"} className="panel">
             <AnswerPanel key={companyId ?? "none"} companyId={companyId ?? ""} companyName={companyName} loading={current.loading}
                          error={current.error} answer={current.answer} selected={current.selected}
+                         saved={current.saved ?? []} savedAt={current.savedAt}
+                         onOpenSaved={(id) => companyId && openSaved(companyId, id)}
                          onAsk={onAsk} onSelect={(id) => companyId && setAsk(companyId, { selected: id })} />
+          </div>
+          <div hidden={tab !== "compare"} className="panel">
+            <ComparePanel companies={companies} state={compare} onAsk={onCompare} onStop={stopCompare}
+                          onOpenSaved={openCompareSaved}
+                          onSelect={(id) => setCompare((prev) => ({ ...prev, selected: id }))} />
           </div>
         </div>
         <div

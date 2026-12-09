@@ -72,6 +72,7 @@ button { font: inherit; cursor: pointer; }
 .kpi-change.down { color: #cf222e; }
 .dashboard h2 { font-size: 1rem; margin: 20px 0 4px; }
 
+.waterfall-scroll { overflow-x: auto; }
 .waterfall { width: 100%; height: auto; }
 .waterfall .grid { stroke: rgba(136, 135, 128, 0.25); }
 .waterfall .tick { font-size: 11px; fill: #656d76; }
@@ -147,3 +148,38 @@ button.danger:not(.link) { background: #b42318; color: white; border: 0; border-
 .menu button:hover { background: #f0efec; }
 .menu-note { font-size: 11px; color: #6b6a65; padding: 6px 8px; }
 .company-list li.confirm { padding: 4px 6px; }
+/* ---------- Phase 10-5: 회사 비교 ---------- */
+.compare .pick { border: 1px solid #e5e7eb; border-radius: 8px; padding: 8px 12px; margin: 0 0 12px; display: flex; flex-wrap: wrap; gap: 6px 14px; }
+.compare .pick legend { padding: 0 4px; }
+.compare .pick label { display: inline-flex; align-items: center; gap: 4px; font-size: 0.9rem; cursor: pointer; }
+.compare .pick label.on { font-weight: 600; }
+.compare .auto { font-size: 10px; padding: 0 5px; border-radius: 8px; background: #ddf4ff; color: #0969da; font-weight: 400; }
+.compare form button[type="button"] { padding: 8px 16px; border: 0; border-radius: 6px; background: #cf222e; color: white; }
+.timeline { list-style: none; padding: 8px 12px; margin: 8px 0; border-left: 2px solid #d0d7de; font-size: 0.85rem; }
+.timeline li { padding: 3px 0; color: #656d76; }
+.timeline li.running { color: #1f2328; }
+.timeline li.running .mark { display: inline-block; animation: pulse 1s infinite; }
+.timeline li.done .mark { color: #1a7f37; }
+.timeline li.error .mark { color: #cf222e; }
+.ms { margin-left: 6px; font-size: 0.75rem; color: #8c959f; }
+@keyframes pulse { 50% { opacity: 0.3; } }
+/* 코드가 붙인 확인: AI의 문장과 섞이지 않게 답 위에 따로 */
+.system-note { margin: 6px 0; padding: 6px 10px; background: #fff8c5; border: 1px solid #d4a72c; border-radius: 6px; font-size: 0.85rem; }
+.unavailable { display: flex; flex-wrap: wrap; align-items: center; gap: 6px; margin: 6px 0; }
+.na-chip { font-size: 0.75rem; padding: 2px 8px; border-radius: 999px; background: #eaeef2; color: #57606a; }
+/* AI가 계산한 문장: 점선 밑줄 + 배지. 마우스를 올리면 설명 */
+.sentence.inferred > span:first-child { text-decoration: underline dotted #8250df; text-underline-offset: 3px; }
+.calc { margin-left: 6px; font-size: 0.7rem; padding: 0 6px; border-radius: 8px; background: #fbefff; color: #8250df; cursor: help; }
+.chip-document { border-color: #0969da; color: #0969da; }
+.chip-registry { border-style: dashed; color: #656d76; cursor: default; }
+.problems summary { color: #cf222e; font-size: 0.85rem; cursor: pointer; }
+.problems ul { font-size: 0.8rem; color: #cf222e; }
+.how { margin-top: 12px; font-size: 0.85rem; }
+.how summary { color: #656d76; cursor: pointer; }
+
+/* ---------- Phase 10-7: 답변 기록 ---------- */
+.examples button.stale { color: #8c959f; border-style: dashed; }
+.saved-at { color: #8c959f; font-size: 0.8rem; }
+.repeat { display: flex; flex-wrap: wrap; gap: 8px; align-items: center; margin: 8px 0; padding: 8px 10px;
+          background: #ddf4ff; border-radius: 6px; font-size: 0.85rem; }
+.repeat button { padding: 4px 10px; border: 1px solid #0969da; border-radius: 6px; background: white; color: #0969da; }
