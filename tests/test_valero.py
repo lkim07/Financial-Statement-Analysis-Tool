@@ -334,3 +334,33 @@ def test_llm_mapper_sends_labels_and_drops_renamed_ones():
     assert answer == {"Revenues": "net_revenue", "Asset impairment loss": None}
     assert "'Revenues': 2025: 122,687.00" in sent["input"] and "- impairment:" in sent["input"]
     assert sent["text_format"] is Mappings and sent["model"] == "test-model"
+
+
+# ---------- Ask의 "왜 순이익이 변했나" (decompose): 매출총이익 없는 회사의 막대에도 검색어가 있어야 한다 ----------
+
+sys.path.insert(0, str(ROOT / "backend" / "rag"))
+import decompose  # noqa: E402
+
+REGISTRY = [{"doc_id": DOC, "company_id": "vlo", "doc_type": "10-K", "fiscal_year": 2025},
+            {"doc_id": "vlo-10q-2026-09-30", "company_id": "vlo", "doc_type": "10-Q", "fiscal_year": 2026}]
+
+
+def test_decompose_plans_valero_bridge_from_the_10k(vlo_facts):
+    loaded = []
+
+    def loader(doc_id):
+        loaded.append(doc_id)
+        return vlo_facts
+
+    p = decompose.plan("Why did net income change in the latest fiscal year?", REGISTRY, facts_loader=loader)
+    assert loaded == [DOC]  # 10-Q가 더 최신이어도 브리지는 10-K에서
+    assert p["year"] == 2025
+    items = [d["item"] for d in p["drivers"]]
+    assert "cost_of_products_sold" in items or "net_revenue" in items
+    assert all(d["query"] for d in p["drivers"])
+
+
+def test_unknown_driver_gets_a_query_from_its_label():
+    q = decompose.driver_query({"item": "excise_taxes", "label": "Cost of sales: Excise taxes",
+                                "current": 10, "prior": 5})
+    assert q.startswith("Excise taxes increased")

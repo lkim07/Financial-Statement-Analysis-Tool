@@ -176,3 +176,10 @@ button.danger:not(.link) { background: #b42318; color: white; border: 0; border-
 .problems ul { font-size: 0.8rem; color: #cf222e; }
 .how { margin-top: 12px; font-size: 0.85rem; }
 .how summary { color: #656d76; cursor: pointer; }
+
+/* ---------- Phase 10-7: 답변 기록 ---------- */
+.examples button.stale { color: #8c959f; border-style: dashed; }
+.saved-at { color: #8c959f; font-size: 0.8rem; }
+.repeat { display: flex; flex-wrap: wrap; gap: 8px; align-items: center; margin: 8px 0; padding: 8px 10px;
+          background: #ddf4ff; border-radius: 6px; font-size: 0.85rem; }
+.repeat button { padding: 4px 10px; border: 1px solid #0969da; border-radius: 6px; background: white; color: #0969da; }

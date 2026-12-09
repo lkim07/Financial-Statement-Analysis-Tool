@@ -25,6 +25,7 @@ ROOT = Path(__file__).resolve().parents[1]
 sys.path[:0] = [str(Path(__file__).resolve().parent), str(ROOT / "rag"), str(ROOT / "ingest"), str(ROOT / "numbers")]
 import uploads  # noqa: E402
 import compare  # noqa: E402
+import history  # noqa: E402
 from service import Deps, ask, report_summary  # noqa: E402
 
 COLLECTION = os.environ.get("COLLECTION", "docs_v3")
@@ -118,6 +119,7 @@ async def lifespan(app: FastAPI):
 app = FastAPI(title="Evidence-Based Financial Report Analyst", lifespan=lifespan)
 app.include_router(uploads.router)
 app.include_router(compare.router)
+app.include_router(history.router)
 app.add_middleware(CORSMiddleware, allow_origins=["http://localhost:3000", "http://localhost:5173"],
                    allow_methods=["*"], allow_headers=["*"])
 
@@ -169,7 +171,12 @@ def get_summary(doc_id: str):
 def post_ask(req: AskRequest):
     # 동기 함수(def)로 둔다: FastAPI가 스레드에서 돌려서, LLM을 기다리는 동안 서버가 멈추지 않는다
     try:
-        return ask(req.question, STATE["deps"], k=req.k, route=req.route, decompose=req.decompose,
-                   company=req.company_id)
+        result = ask(req.question, STATE["deps"], k=req.k, route=req.route, decompose=req.decompose,
+                     company=req.company_id)
+    except KeyError:
+        raise  # 계산 중의 KeyError는 버그다: 404가 아니라 500으로, 서버 로그에 traceback이 남게
+
     except LookupError as e:
         raise HTTPException(404, str(e)) from e
+    result["answer_id"] = history.save("ask", [req.company_id], req.question, result)
+    return result

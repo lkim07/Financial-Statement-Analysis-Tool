@@ -58,6 +58,7 @@ def client():
     seen = {}
     compare.STATE.update({
         "deps": deps, "run_agent": fake_agent,
+        "save": lambda kind, ids, question, out: seen.setdefault("saved", (kind, ids, question, out["status"])) and 42,
         "context": lambda d, ids: seen.setdefault("ids", ids),
         "chunk_view": lambda row, text, d: {"kind": "chunk", "doc_id": row["doc_id"], "label": "FY2025 10-K p77",
                                             "page": row["page"], "heading": row["heading"], "highlights": [],
@@ -83,6 +84,9 @@ def test_stream_sends_progress_then_one_answer(client):
     answer = events[-1]["answer"]
     assert "results" not in answer  # 도구 결과 원문은 보내지 않는다
     assert answer["unavailable"] == ["Marathon Petroleum"]
+    # 보낸 답을 서버가 저장하고 그 id를 같이 보낸다 (Phase 10-7)
+    assert client.seen["saved"] == ("compare", ["vlo"], "Compare Valero and Marathon", "partial")
+    assert answer["answer_id"] == 42
 
 
 def test_sources_for_chunks_cover_pages_and_the_registry(client):

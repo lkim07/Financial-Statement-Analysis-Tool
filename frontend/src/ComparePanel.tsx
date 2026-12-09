@@ -2,8 +2,8 @@
 // 회사는 체크박스가 기준이다: 에이전트는 체크된 회사만 볼 수 있다 (도구의 회사 목록이 그것뿐이다).
 // 질문을 쓰면 이름과 티커로 회사를 찾아 자동으로 체크한다. 사용자가 끄면 다시 켜지 않는다.
 import { useState } from "react";
-import type { AgentEvent, Company, CompareResponse, Source } from "./api";
-import { detectCompanies } from "./api";
+import type { AgentEvent, Company, CompareResponse, SavedAnswer, Source } from "./api";
+import { detectCompanies, sameQuestion, whenText } from "./api";
 
 const MAX = 5;
 const EXAMPLES = [
@@ -20,6 +20,8 @@ export type CompareState = {
   loading: boolean;
   error: string | null;
   events: AgentEvent[];
+  saved: SavedAnswer[]; // 비교 답변 기록 (서버, 최근 것부터)
+  savedAt: string | null; // 지금 보이는 답이 저장된 답이면 그 시각
 };
 
 type Props = {
@@ -28,6 +30,7 @@ type Props = {
   onAsk: (question: string, companyIds: string[]) => void;
   onStop: () => void;
   onSelect: (sourceId: string) => void;
+  onOpenSaved: (id: number) => void;
 };
 
 /** 타임라인 한 줄: 도구 이름 대신 사람이 읽는 말로 */
@@ -70,8 +73,9 @@ function chipText(s: Source): string {
   return s.kind === "registry" ? "Companies in this app" : s.label;
 }
 
-export function ComparePanel({ companies, state, onAsk, onStop, onSelect }: Props) {
+export function ComparePanel({ companies, state, onAsk, onStop, onSelect, onOpenSaved }: Props) {
   const [question, setQuestion] = useState("");
+  const [repeat, setRepeat] = useState<SavedAnswer | null>(null);
   const [manualOn, setManualOn] = useState<string[]>([]);
   const [manualOff, setManualOff] = useState<string[]>([]);
 
@@ -102,7 +106,19 @@ export function ComparePanel({ companies, state, onAsk, onStop, onSelect }: Prop
 
   const tooMany = checked.length > MAX;
   const canAsk = !state.loading && question.trim().length >= 3 && checked.length > 0 && !tooMany;
-  const submit = () => canAsk && onAsk(question.trim(), checked);
+  const sameSet = (a: string[], b: string[]) => a.length === b.length && a.every((x) => b.includes(x));
+  const submit = (force = false) => {
+    if (!canAsk) return;
+    setRepeat(null);
+    // 같은 질문, 같은 회사들: 저장된 답을 볼지 새로 물을지 고르게 한다
+    const same = state.saved.find((s) => !s.stale && sameQuestion(s.question, question) && sameSet(s.company_ids, checked));
+    if (same && !force) {
+      setRepeat(same);
+      return;
+    }
+    onAsk(question.trim(), checked);
+  };
+  const recent = state.saved.slice(0, 6);
   const lines = timeline(state.events, names, state.loading);
   const a = state.answer;
 
@@ -139,6 +155,27 @@ export function ComparePanel({ companies, state, onAsk, onStop, onSelect }: Prop
           : <button type="submit" disabled={!canAsk} title="Ctrl+Enter">Compare</button>}
       </form>
       {!question && <p className="hint">Press Tab or → to use the grey example.</p>}
+      {repeat && (
+        <div className="repeat">
+          You compared these on {whenText(repeat.created_at)}.
+          <button type="button" onClick={() => { onOpenSaved(repeat.id); setRepeat(null); }}>Show saved answer</button>
+          <button type="button" onClick={() => submit(true)}>Ask again</button>
+        </div>
+      )}
+      {recent.length > 0 && (
+        <div className="examples recent">
+          <span className="hint">Recent</span>
+          {recent.map((s) => (
+            <button key={s.id} type="button" disabled={state.loading} className={s.stale ? "stale" : ""}
+                    title={s.stale ? "Documents changed since this answer: click to ask again"
+                      : `Saved ${whenText(s.created_at)}: click to show it`}
+                    onClick={() => (s.stale ? onAsk(s.question, s.company_ids) : onOpenSaved(s.id))}>
+              {s.question} <span className="hint">· {s.company_ids.map((id) => names[id] ?? id).join(", ")}</span>
+              {s.stale ? " ↻" : ""}
+            </button>
+          ))}
+        </div>
+      )}
       <div className="examples">
         {EXAMPLES.map((q) => (
           <button key={q} type="button" onClick={() => changeQuestion(q)} disabled={state.loading}>{q}</button>
@@ -159,7 +196,8 @@ export function ComparePanel({ companies, state, onAsk, onStop, onSelect }: Prop
 
       {a && !state.loading && (
         <div className="answer">
-          <p className="asked">Q: {a.question} · {a.company_ids.map((id) => names[id] ?? id).join(", ")}</p>
+          <p className="asked">Q: {a.question} · {a.company_ids.map((id) => names[id] ?? id).join(", ")}
+            {state.savedAt && <span className="saved-at"> · saved {whenText(state.savedAt)}</span>}</p>
           <p className={`status status-${a.status}`}>{STATUS_TEXT[a.status]}</p>
 
           {a.notes.map((n) => (

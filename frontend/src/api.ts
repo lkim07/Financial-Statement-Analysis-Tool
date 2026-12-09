@@ -35,6 +35,7 @@ export type AskResponse = {
   sources: Record<string, Source>;
   route: { docs: string[]; decomposed: boolean; drivers: string[] };
   problems: string[];
+  answer_id?: number | null; // 서버가 저장한 답의 id (Phase 10-7)
 };
 
 export async function ask(question: string, companyId: string): Promise<AskResponse> {
@@ -72,6 +73,7 @@ export type CompareResponse = {
   sentences: Sentence[];
   sources: Record<string, Source>;
   trace: TraceStep[];
+  answer_id?: number | null;
 };
 
 export type AgentEvent =
@@ -140,6 +142,32 @@ export function detectCompanies(question: string, companies: Pick<Company, "comp
     return has(c.name, "i") || (c.ticker && has(c.ticker, "i")) || (first.length >= 3 && has(first, firstFlags));
   }).map((c) => c.company_id);
 }
+
+// ---------- 답변 기록 (GET /answers, Phase 10-7) ----------
+
+export type SavedAnswer = {
+  id: number;
+  kind: "ask" | "compare";
+  company_ids: string[];
+  question: string;
+  status: "answered" | "partial" | "no_evidence";
+  created_at: string;
+  stale: boolean; // 그 뒤 문서가 바뀌었다 (올림, 지움, 다시 처리): 답을 보여 주지 않고 다시 묻게 한다
+};
+
+export const listAnswers = (kind: "ask" | "compare", companyId?: string) =>
+  getJson<SavedAnswer[]>(`/answers?kind=${kind}${companyId ? `&company_id=${encodeURIComponent(companyId)}` : ""}`);
+export const getAnswer = <T,>(id: number) => getJson<SavedAnswer & { response: T }>(`/answers/${id}`);
+
+/** 같은 질문인가: 대소문자, 앞뒤 공백, 끝의 물음표는 무시한다 */
+export const sameQuestion = (a: string, b: string) => {
+  const norm = (q: string) => q.trim().toLowerCase().replace(/[\s?]+$/, "").replace(/\s+/g, " ");
+  return norm(a) === norm(b);
+};
+
+/** '2026-12-08T19:14:49+00:00' -> 'Dec 8, 11:14 AM' (사용자의 시간대) */
+export const whenText = (iso: string) =>
+  new Date(iso).toLocaleString(undefined, { month: "short", day: "numeric", hour: "numeric", minute: "2-digit" });
 
 export const pdfUrl = (docId: string) => `${API_URL}/docs/${docId}/pdf`;
 

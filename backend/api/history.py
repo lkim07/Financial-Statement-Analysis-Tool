@@ -1,0 +1,43 @@
+"""답변 기록 (Phase 10-7, decision 049).
+
+    GET /answers?kind=ask&company_id=vlo     최근 질문 목록 (답 본문 없이). stale = 그 뒤 문서가 바뀌었다
+    GET /answers/{id}                        저장한 답 그대로 (화면이 다시 그린다. LLM을 부르지 않는다)
+
+저장은 /ask와 /compare/stream이 답을 보낼 때 서버가 한다 (화면이 따로 보내지 않는다: 보낸 답과 저장한 답이
+어긋날 수 없다). 화면에 보낸 답을 그대로 저장한다: 하이라이트 좌표는 PDF 파일의 좌표라서 문서를 다시
+처리해도 맞다. 반대로 열 때 다시 계산하면, 다시 처리로 청크 번호가 바뀐 경우 엉뚱한 곳을 칠할 수 있다.
+"""
+
+from contextlib import closing
+
+from fastapi import APIRouter, HTTPException, Query
+
+import store
+
+router = APIRouter()
+
+
+def save(kind: str, company_ids: list[str], question: str, response: dict) -> int | None:
+    """답을 저장하고 id를 돌려준다. 저장이 실패해도 답은 보낸다 (기록은 덤이다)."""
+    try:
+        with closing(store.connect()) as conn:
+            return store.add_answer(conn, kind, company_ids, question, response)
+    except Exception as e:  # noqa: BLE001
+        print(f"[history] could not save the answer: {e}")
+        return None
+
+
+@router.get("/answers")
+def list_answers(kind: str = Query(pattern="^(ask|compare)$"), company_id: str | None = None,
+                 limit: int = Query(default=20, ge=1, le=100)):
+    with closing(store.connect()) as conn:
+        return store.list_answers(conn, kind, company_id, limit)
+
+
+@router.get("/answers/{answer_id}")
+def get_answer(answer_id: int):
+    with closing(store.connect()) as conn:
+        answer = store.get_answer(conn, answer_id)
+    if answer is None:
+        raise HTTPException(404, f"unknown answer: {answer_id}")
+    return answer

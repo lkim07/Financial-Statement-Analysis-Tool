@@ -51,6 +51,16 @@ CREATE TABLE IF NOT EXISTS documents (
     updated_at         TEXT NOT NULL,
     UNIQUE (company_id, sha256)             -- 같은 폴더에 같은 파일 두 번 = 하나
 );
+CREATE TABLE IF NOT EXISTS answers (        -- 답변 기록 (Phase 10-7): 새로고침해도 남는다
+    id          INTEGER PRIMARY KEY AUTOINCREMENT,
+    kind        TEXT NOT NULL,              -- 'ask' (폴더 하나) | 'compare' (여러 회사)
+    company_ids TEXT NOT NULL,              -- JSON 목록. ask는 하나
+    question    TEXT NOT NULL,
+    status      TEXT NOT NULL,              -- answered | partial | no_evidence
+    response    TEXT NOT NULL,              -- 화면에 보낸 답 그대로 (JSON): 하이라이트 좌표까지
+    docs_key    TEXT NOT NULL,              -- 그때 그 회사들의 문서 상태. 지금과 다르면 '문서가 바뀐 뒤의 옛 답'
+    created_at  TEXT NOT NULL
+);
 CREATE TABLE IF NOT EXISTS feedback (       -- 사용자 리포트: 표지 정보, 답변, 숫자가 틀렸을 때
     id         INTEGER PRIMARY KEY AUTOINCREMENT,
     doc_id     TEXT,
@@ -220,9 +230,60 @@ def mark_company_deleting(conn: sqlite3.Connection, company_id: str) -> None:
 
 
 def delete_company(conn: sqlite3.Connection, company_id: str) -> None:
-    """빈 폴더만 지운다. 문서가 남아 있으면 foreign key가 막는다."""
+    """빈 폴더만 지운다. 문서가 남아 있으면 foreign key가 막는다. 그 회사가 들어간 답변 기록도 지운다."""
     with conn:
         conn.execute("DELETE FROM companies WHERE company_id = ?", (company_id,))
+        conn.execute("DELETE FROM answers WHERE id IN (SELECT a.id FROM answers a, json_each(a.company_ids) j"
+                     " WHERE j.value = ?)", (company_id,))
+
+
+# --- 답변 기록 (Phase 10-7, decision 049) ----------------------------------------------------
+
+def docs_key(conn: sqlite3.Connection, company_ids: list[str]) -> str:
+    """그 회사들의 처리 끝난 문서와 처리 시각. 문서를 올리거나, 지우거나, 다시 처리하면 바뀐다.
+
+    이름 바꾸기는 updated_at을 바꾸지 않는다 (rename_document): 이름만 바뀌면 답도 그대로다.
+    """
+    marks = ", ".join("?" * len(company_ids))
+    rows = conn.execute(f"SELECT doc_id, updated_at FROM documents WHERE status = 'ready' AND company_id IN ({marks})"
+                        " ORDER BY doc_id", company_ids).fetchall()
+    return "|".join(f"{r['doc_id']}@{r['updated_at']}" for r in rows)
+
+
+def add_answer(conn: sqlite3.Connection, kind: str, company_ids: list[str], question: str, response: dict) -> int:
+    with conn:
+        cur = conn.execute(
+            "INSERT INTO answers (kind, company_ids, question, status, response, docs_key, created_at)"
+            " VALUES (?, ?, ?, ?, ?, ?, ?)",
+            (kind, json.dumps(sorted(company_ids)), question, response.get("status", ""),
+             json.dumps(response, default=str), docs_key(conn, company_ids), now()))
+    return cur.lastrowid
+
+
+def _answer_row(conn: sqlite3.Connection, row: sqlite3.Row, with_response: bool) -> dict:
+    ids = json.loads(row["company_ids"])
+    out = {"id": row["id"], "kind": row["kind"], "company_ids": ids, "question": row["question"],
+           "status": row["status"], "created_at": row["created_at"],
+           "stale": row["docs_key"] != docs_key(conn, ids)}
+    if with_response:
+        out["response"] = json.loads(row["response"])
+    return out
+
+
+def list_answers(conn: sqlite3.Connection, kind: str, company_id: str | None = None, limit: int = 20) -> list[dict]:
+    """최근 것부터. ask는 그 폴더의 답만. compare는 전부 (어느 회사들을 비교했는지는 company_ids에)."""
+    sql = "SELECT * FROM answers WHERE kind = ?"
+    args: list = [kind]
+    if company_id:
+        sql += " AND id IN (SELECT a.id FROM answers a, json_each(a.company_ids) j WHERE j.value = ?)"
+        args.append(company_id)
+    rows = conn.execute(sql + " ORDER BY id DESC LIMIT ?", (*args, limit)).fetchall()
+    return [_answer_row(conn, r, with_response=False) for r in rows]
+
+
+def get_answer(conn: sqlite3.Connection, answer_id: int) -> dict | None:
+    row = conn.execute("SELECT * FROM answers WHERE id = ?", (answer_id,)).fetchone()
+    return _answer_row(conn, row, with_response=True) if row else None
 
 
 def unfinished(conn: sqlite3.Connection) -> list[str]:

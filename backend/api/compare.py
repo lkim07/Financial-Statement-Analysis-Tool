@@ -30,7 +30,7 @@ COMPANY_ID = r"^[a-z0-9][a-z0-9-]{1,31}$"
 MAX_COMPANIES = 5
 router = APIRouter()
 # main.py가 넣는다: 서버의 Deps를 돌려주는 함수. 테스트는 가짜를 넣는다
-STATE: dict = {"deps": None, "run_agent": None, "context": None, "chunk_view": None}
+STATE: dict = {"deps": None, "run_agent": None, "context": None, "chunk_view": None, "save": None}
 
 
 class CompareIn(BaseModel):
@@ -131,6 +131,8 @@ def events(question: str, company_ids: list[str], deps):
             results = out.pop("results", [])  # 도구 결과 원문은 크다: 화면에는 답, 출처, trace만
             out["sources"] = build_views(out, deps, chunk_view, numbers_by_chunk(results))
             out["company_ids"] = company_ids
+            if STATE.get("save"):  # 답변 기록 (Phase 10-7): 보낸 답 그대로
+                out["answer_id"] = STATE["save"]("compare", company_ids, question, out)
             q.put({"type": "answer", "answer": out})
         except Exception as e:  # noqa: BLE001 - 무슨 오류든 화면에 알리고 연결을 닫는다
             q.put({"type": "error", "message": f"{type(e).__name__}: {e}"})
@@ -156,6 +158,7 @@ def compare_stream(body: CompareIn):
 
 def configure(get_deps: Callable) -> None:
     """서버가 켜질 때 main.py가 부른다: 진짜 에이전트, 진짜 데이터, 진짜 하이라이트."""
+    from history import save
     from loop import real_context, run_agent
     from service import source_view
 
@@ -164,4 +167,5 @@ def configure(get_deps: Callable) -> None:
         "run_agent": run_agent,
         "context": lambda deps, ids: real_context(deps.registry, deps=deps, company_ids=ids),
         "chunk_view": lambda row, text, deps: source_view({"chunk_id": row["chunk_id"], **row}, text, deps),
+        "save": save,
     })

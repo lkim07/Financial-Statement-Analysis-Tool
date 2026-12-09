@@ -6,6 +6,28 @@ Only choices with real alternatives are recorded here.
 
 ---
 
+## 049. Answer history is stored on the server, as shown (Phase 10-7)
+
+**Context.** Refreshing the page lost every question and answer. Users expect to come back to an
+answer without paying for (or waiting on) the LLM again.
+
+**Decision.**
+- `/ask` and `/compare/stream` save the response they send, in `data/app.db` (`answers` table).
+  The client never posts answers itself, so the saved answer cannot differ from the one shown.
+- Store the response as shown (not the question to re-run). Highlight boxes are PDF coordinates,
+  so they stay valid after reprocessing; recomputing could point at renumbered chunks.
+- Staleness: each answer keeps a `docs_key` (ready doc ids + `updated_at` of the companies involved).
+  If the key changed, the answer is stale: not restored on refresh, shown dimmed with ↻ in Recent,
+  and clicking it asks again. Renaming a document does not change the key.
+- Deleting a company folder deletes its answers, including comparisons that involve it.
+- The client checks the shape of a saved answer before drawing it (`showable`) and skips records
+  it cannot draw. An ErrorBoundary shows render errors instead of a blank page.
+
+**Consequences.** Refresh restores the last answer per folder and the last comparison, with no LLM
+call. Cost is a few KB of SQLite per answer. Saving failures never block the answer.
+
+---
+
 ## 048. Quarterly reports (10-Q) and trailing twelve months (Phase 10-6)
 
 **Context.** Comparing companies by fiscal year leaves periods up to six months apart (Lam ends in June,
