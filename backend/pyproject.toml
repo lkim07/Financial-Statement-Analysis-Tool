@@ -16,6 +16,7 @@ dependencies = [
     "pymupdf>=2.1",
     "python-multipart>=0.0.34",
     "sentence-transformers>=6.2.0",
+    "torch>=2.15",  # 직접 적어야 [tool.uv.sources]의 CPU 주소 규칙이 적용된다
     "uvicorn>=0.54.0",
 ]
 
@@ -31,3 +32,13 @@ dev = [
     "httpx>=0.28.1",
     "pytest>=9.2.0",
 ]
+
+# 리눅스(서버, Docker)에서는 CPU 전용 PyTorch를 받는다 (Phase 11-1)
+# 기본 PyPI 빌드는 GPU(CUDA) 라이브러리 수 GB를 끌고 오는데, 서버에는 GPU가 없다
+[tool.uv.sources]
+torch = [{ index = "pytorch-cpu", marker = "sys_platform == 'linux'" }]
+
+[[tool.uv.index]]
+name = "pytorch-cpu"
+url = "https://download.pytorch.org/whl/cpu"
+explicit = true

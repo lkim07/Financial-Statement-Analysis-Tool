@@ -180,3 +180,8 @@ def post_ask(req: AskRequest):
         raise HTTPException(404, str(e)) from e
     result["answer_id"] = history.save("ask", [req.company_id], req.question, result)
     return result
+
+# 빌드된 화면을 같은 서버가 준다 (Phase 11-1). API 경로가 먼저 등록돼 있어서 /ask 등은 가리지 않는다
+if (dist := os.environ.get("FRONTEND_DIST")) and Path(dist).is_dir():
+    from fastapi.staticfiles import StaticFiles
+    app.mount("/", StaticFiles(directory=dist, html=True), name="frontend")

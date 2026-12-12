@@ -34,6 +34,9 @@ monthly costs (database, load balancer), and buys scaling we do not need.
 
 **Consequences.** One server is a single point of failure: backups (EBS snapshots) are required.
 Moving to containers later is a storage migration, not a redesign.
+- Instance: t4g.small (2 GB, arm64) plus a 2 GB swap file. Measured in Docker: idle 554 MiB,
+ask/compare ~580 MiB, peak 1.06 GiB while reprocessing a 10-K (one worker, one document at
+a time). Resize to t4g.medium if memory alarms fire.
 
 ---
 
