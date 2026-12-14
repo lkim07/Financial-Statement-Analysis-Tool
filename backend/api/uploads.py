@@ -17,7 +17,6 @@
 
 import hashlib
 import re
-import shutil
 import sqlite3
 import tempfile
 from contextlib import closing
@@ -27,6 +26,7 @@ from fastapi import APIRouter, File, Form, HTTPException, UploadFile
 from fastapi.responses import JSONResponse
 from pydantic import BaseModel, Field
 
+import storage
 import store
 from detect import cover_text, detect_cover, fiscal_year_of, same_company
 
@@ -230,9 +230,7 @@ def upload_document(company_id: str, file: UploadFile = File(...),
                                  f"'{cover['company_name']}', but this folder is '{company['name']}'")
             saved = store.get_document(conn, doc_id)
 
-        final = DATA / doc["file"]
-        final.parent.mkdir(parents=True, exist_ok=True)
-        shutil.move(tmp, final)
+        storage.put(doc["file"], tmp)  # 임시 파일(서버 디스크) -> 저장소 (Phase 11-2b)
         worker().submit(doc_id)
         return {"document": saved, "created": True, "detected": cover}
     finally:
@@ -369,18 +367,16 @@ def move_document(doc_id: str, body: MoveIn):
         if store.get_document(conn, new_id) or same_file:
             raise HTTPException(409, f"'{company['name']}' already has a FY{doc['fiscal_year']} {doc['doc_type']} "
                                      "(or this same file)")
-        old_path, new_path = DATA / doc["file"], DATA / new["file"]
-        new_path.parent.mkdir(parents=True, exist_ok=True)
-        shutil.copyfile(old_path, new_path)  # 복사 먼저: 새 문서를 못 만들면 옛 문서는 그대로 남는다
+        storage.copy(doc["file"], new["file"])  # 복사 먼저: 새 문서를 못 만들면 옛 문서는 그대로 남는다
         try:
             store.add_document(conn, new)  # status uploaded
         except sqlite3.IntegrityError as e:  # 그사이 다른 요청이 같은 자리를 차지했다
-            new_path.unlink(missing_ok=True)
+            storage.delete(new["file"])
             raise HTTPException(409, f"'{company['name']}' already has a FY{doc['fiscal_year']} {doc['doc_type']}") from e
         store.set_replaces(conn, new_id, doc_id)
         if doc.get("title"):
             store.rename_document(conn, new_id, doc["title"])
-        cover = read_cover(new_path)
+        cover = read_cover(storage.local_path(new["file"]))
         if not same_company(cover["company_name"], company["name"]):  # 옮긴 곳도 맞지 않으면 다시 알린다
             store.set_status(conn, new_id, "uploaded", warning=f"{MISMATCH}cover page says "
                              f"'{cover['company_name']}', but this folder is '{company['name']}'")

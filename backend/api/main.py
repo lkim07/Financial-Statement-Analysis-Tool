@@ -18,7 +18,7 @@ from pathlib import Path
 
 from fastapi import FastAPI, HTTPException
 from fastapi.middleware.cors import CORSMiddleware
-from fastapi.responses import FileResponse
+from fastapi.responses import FileResponse, RedirectResponse
 from pydantic import BaseModel, Field
 
 ROOT = Path(__file__).resolve().parents[1]
@@ -147,10 +147,13 @@ def list_docs():
 
 @app.get("/docs/{doc_id}/pdf")
 def get_pdf(doc_id: str):
+    import storage
     from registry import pdf_path
     doc = next((d for d in STATE["deps"].registry if d["doc_id"] == doc_id), None)
     if doc is None:
         raise HTTPException(404, f"unknown document: {doc_id}")
+    if url := storage.url(doc["file"]):  # S3: 브라우저가 저장소에서 바로 받는다 (서버를 거치지 않는다)
+        return RedirectResponse(url)
     return FileResponse(pdf_path(doc), media_type="application/pdf")
 
 

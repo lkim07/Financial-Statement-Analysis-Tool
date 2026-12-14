@@ -143,7 +143,8 @@ def remove_outputs(doc: dict, milvus, collection: str, parser: str = "llamaparse
     LlamaParse 캐시(sha256)는 남긴다: 같은 파일을 다시 올리면 비용 없이 처리된다.
     """
     import extract
-    from registry import DATA, pdf_path
+    import storage
+    from registry import DATA
 
     if milvus is not None and milvus.has_collection(collection):
         milvus.delete(collection, filter=f'doc_id == "{doc["doc_id"]}"')
@@ -151,11 +152,7 @@ def remove_outputs(doc: dict, milvus, collection: str, parser: str = "llamaparse
     for folder in (DATA / "parsed" / doc["doc_id"], DATA / "chunks" / doc["doc_id"]):
         shutil.rmtree(folder, ignore_errors=True)
     if doc["file"].startswith("uploads/"):  # 기본 제공 문서(sources.json)의 PDF는 지우지 않는다
-        try:
-            pdf_path(doc).unlink(missing_ok=True)
-        except OSError as e:
-            # Windows는 열려 있는 파일을 지우지 못한다. 남은 PDF는 해가 없다: 지우기 전체를 실패시키지 않는다
-            print(f"[remove] could not delete {pdf_path(doc)}: {e}")
+        storage.delete(doc["file"])  # 지우지 못해도(Windows의 열린 파일) 지우기 전체를 실패시키지 않는다
 
 
 def find_exhibits(doc: dict, connect=store.connect) -> int | None:

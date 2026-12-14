@@ -13,6 +13,7 @@ from fastapi.testclient import TestClient  # noqa: E402
 import main  # noqa: E402
 import store  # noqa: E402
 import uploads  # noqa: E402
+import storage  # noqa: E402
 from service import Deps  # noqa: E402
 
 
@@ -41,6 +42,7 @@ class FakeWorker:
 def client(tmp_path, monkeypatch):
     monkeypatch.setattr(store, "DB_PATH", tmp_path / "app.db")
     monkeypatch.setattr(uploads, "DATA", tmp_path)
+    monkeypatch.setattr(storage, "BACKEND", storage.LocalStorage(tmp_path))  # PDF도 임시 폴더로 (11-2b)
     main.STATE["deps"] = Deps(embedder=None, milvus=None, llm=None, model="m", router_model="m",
                               collection="test", registry=[])
     uploads.WORKER["worker"] = FakeWorker()

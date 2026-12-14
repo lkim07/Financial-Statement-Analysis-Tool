@@ -6,6 +6,22 @@ Only choices with real alternatives are recorded here.
 
 ---
 
+## 053. PDFs go through one storage interface (Phase 11-2b)
+
+**Context.** PDFs were written with shutil in uploads.py and deleted in pipeline.py. Moving them
+to S3 would mean editing every caller. Databases (SQLite, Milvus Lite) cannot live on S3: they
+rewrite parts of files and lock them.
+
+**Decision.** backend/ingest/storage.py is the only code that stores, copies or deletes PDFs.
+The key is the document's `file` column (relative to the data folder), so the database does not
+change when the backend does. Readers get a local file path (registry.pdf_path -> local_path):
+PyMuPDF and LlamaParse need files, so a remote backend downloads to a local cache once.
+`url(key)` lets the viewer download straight from the backend when one is available.
+Keys that point outside the data folder are refused. PDF_STORAGE selects the backend
+(local now; s3 in 11-4).
+
+---
+
 ## 052. Data paths live in one module (Phase 11-2)
 
 **Context.** The same files were named in several modules ("data/numbers.db" in extract.py and
