@@ -23,6 +23,7 @@ from pydantic import BaseModel, Field
 
 ROOT = Path(__file__).resolve().parents[1]
 sys.path[:0] = [str(Path(__file__).resolve().parent), str(ROOT / "rag"), str(ROOT / "ingest"), str(ROOT / "numbers")]
+import auth_api  # noqa: E402
 import uploads  # noqa: E402
 import compare  # noqa: E402
 import history  # noqa: E402
@@ -117,6 +118,7 @@ async def lifespan(app: FastAPI):
 
 
 app = FastAPI(title="Evidence-Based Financial Report Analyst", lifespan=lifespan)
+auth_api.install(app)  # 로그인 API와 Origin 검사 (Phase 11-3). 엔드포인트 보호는 3단계에서
 app.include_router(uploads.router)
 app.include_router(compare.router)
 app.include_router(history.router)

@@ -6,6 +6,25 @@ Only choices with real alternatives are recorded here.
 
 ---
 
+## 054. Own authentication for the closed beta (Phase 11-3)
+
+**Context.** Invite-only access, private folders per user, quotas. Google/GitHub sign-in and email
+come later (decision 051).
+
+**Decision.** Build it in the app (FastAPI + SQLite) instead of a managed identity service:
+argon2id password hashes, server-side sessions in an HttpOnly/Secure/SameSite=Lax cookie, Origin
+check on writes, login throttling, single-use invite codes, an admin CLI for password resets and
+plans. Users have many identities (provider + subject) so OAuth can be added without migrating users.
+Every endpoint goes through one access check; other users' folders answer 404.
+Quotas: free 30 questions/day and 10 uploads/month (UTC), `unlimited` plan set by the admin.
+Details: docs/design/auth.md.
+
+**Rejected for now.** Managed auth (Cognito, Auth0, Clerk): less to build, but the closed beta needs
+only email + invite code, and building it shows how sessions and password storage work.
+JWTs: logout and disabling users would not take effect until the token expires.
+
+---
+
 ## 053. PDFs go through one storage interface (Phase 11-2b)
 
 **Context.** PDFs were written with shutil in uploads.py and deleted in pipeline.py. Moving them
