@@ -14,9 +14,10 @@ from pathlib import Path
 from pymilvus import DataType, MilvusClient
 from sentence_transformers import SentenceTransformer
 
+from paths import MILVUS_URI
 from registry import get_doc
 
-DB_PATH = "data/milvus.db"  # 파일 경로 = Milvus Lite. 나중에 서버 주소로 바꾸면 그대로 Milvus/Zilliz로 간다
+DB_PATH = MILVUS_URI  # 파일 경로 = Milvus Lite, 서버 주소 = Milvus/Zilliz (paths.py)
 MODEL_NAME = "BAAI/bge-small-en-v1.5"
 DIM = 384  # 이 모델의 벡터 차원
 

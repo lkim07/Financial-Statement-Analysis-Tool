@@ -6,6 +6,19 @@ Only choices with real alternatives are recorded here.
 
 ---
 
+## 052. Data paths live in one module (Phase 11-2)
+
+**Context.** The same files were named in several modules ("data/numbers.db" in extract.py and
+bridge.py, "data/milvus.db" in index.py and answer.py). Changing one and not the other makes
+the writer and the reader use different files, with no error: "no evidence" or an empty dashboard.
+
+**Decision.** backend/ingest/paths.py is the only place that names data paths. Every path can be
+overridden by an environment variable (DATA_DIR, APP_DB, NUMBERS_DB, MILVUS_URI); defaults are
+unchanged. MILVUS_URI takes a file path (Milvus Lite) or a server URL (Milvus, Zilliz Cloud).
+A test fails if a "data/..." literal appears anywhere else in backend/.
+
+---
+
 ## 051. Closed beta: invite-only accounts, providers added in stages
 
 **Context.** Every question costs OpenAI tokens and every upload costs LlamaParse credits.

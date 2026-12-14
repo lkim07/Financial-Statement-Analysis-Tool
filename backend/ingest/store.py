@@ -13,13 +13,11 @@ data/sources.json stays as the committed seed: `seed()` copies it into the datab
 
 import argparse
 import json
-import os
 import sqlite3
 from datetime import datetime, timezone
 from pathlib import Path
 
-DB_PATH = Path(os.environ.get("APP_DB", "data/app.db"))
-SOURCES = Path("data/sources.json")
+from paths import APP_DB as DB_PATH, SOURCES  # noqa: E402 - 경로는 한 곳에서 (Phase 11-2)
 
 # 처리 단계. ready만 질문과 대시보드에 쓰인다. failed는 error 칸에 이유가 남는다.
 # deleting: 사용자가 지우기(또는 처리 취소)를 눌렀다. 워커가 단계 사이에서 보고 멈춘 뒤 지운다 (decision 040)

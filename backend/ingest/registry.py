@@ -8,8 +8,7 @@ from contextlib import closing
 from pathlib import Path
 
 import store
-
-DATA = Path("data")
+from paths import DATA  # noqa: F401 - pipeline이 registry.DATA를 쓴다
 
 
 def _conn():

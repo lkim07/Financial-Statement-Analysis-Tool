@@ -30,7 +30,7 @@ from pydantic import BaseModel, Field
 import store
 from detect import cover_text, detect_cover, fiscal_year_of, same_company
 
-DATA = Path("data")
+from paths import DATA  # noqa: E402 - 경로는 한 곳에서 (Phase 11-2)
 MAX_BYTES = 50 * 1024 * 1024  # 50 MB: 10-K는 보통 1~5 MB다
 MAX_PAGES = 400
 COMPANY_ID = re.compile(r"^[a-z0-9][a-z0-9-]{1,31}$")  # 필터 문자열과 파일 경로에 들어가므로 좁게 허용한다

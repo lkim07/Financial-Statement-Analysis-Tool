@@ -198,11 +198,16 @@ def as_dict(m: Metric) -> dict:
 def main() -> None:
     import argparse
     import sqlite3
+    import sys
+    from pathlib import Path
+
+    sys.path.insert(0, str(Path(__file__).resolve().parents[1] / "ingest"))
+    from paths import APP_DB, NUMBERS_DB
 
     parser = argparse.ArgumentParser(description="comparable metrics per 10-K")
     parser.add_argument("--doc", action="append", required=True)
-    parser.add_argument("--numbers-db", default="data/numbers.db")
-    parser.add_argument("--app-db", default="data/app.db")
+    parser.add_argument("--numbers-db", default=str(NUMBERS_DB))
+    parser.add_argument("--app-db", default=str(APP_DB))
     args = parser.parse_args()
     facts_db, app_db = sqlite3.connect(args.numbers_db), sqlite3.connect(args.app_db)
     facts_db.row_factory = app_db.row_factory = sqlite3.Row

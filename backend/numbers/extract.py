@@ -20,9 +20,9 @@ import sys
 from pathlib import Path
 
 sys.path.insert(0, str(Path(__file__).resolve().parents[1] / "ingest"))
+from paths import LABEL_MAP, NUMBERS_DB as DB_PATH  # noqa: E402 - bridge.py와 같은 파일 (Phase 11-2)
 from registry import chunks_path, get_doc  # noqa: E402
 
-DB_PATH = Path("data/numbers.db")
 YEAR = re.compile(r"^(?:fy\s?)?(20\d{2})$", re.IGNORECASE)
 
 # 손익계산서 원문 라벨 -> 정규화한 키.
@@ -780,7 +780,7 @@ def check_coverage(facts: list[dict]) -> list[str]:
 # --- 처음 보는 라벨: LLM 매핑 (Phase 10-1b, decision 043) ------------------------------------
 # LLM은 '이 라벨은 어느 키인가'만 답한다. 숫자는 코드가 표에서 읽고, 받아들일지는 검산이 정한다.
 # 받아들인 매핑은 파일에 남는다: 다음 문서부터는 LLM 없이 같은 라벨을 읽고, 사람이 열어 볼 수 있다
-LABEL_MAP_PATH = Path("data/label_map.json")
+LABEL_MAP_PATH = LABEL_MAP
 STATEMENTS = ("income_statement", "cash_flow")
 
 

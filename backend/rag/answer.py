@@ -10,6 +10,8 @@ Usage:
 
 import argparse
 import os
+import sys
+from pathlib import Path
 from typing import Literal
 
 from openai import OpenAI
@@ -23,7 +25,8 @@ from classify import route_question
 from filters import build_filter
 from router import load_docs
 
-DB_PATH = "data/milvus.db"
+sys.path.insert(0, str(Path(__file__).resolve().parents[1] / "ingest"))
+from paths import MILVUS_URI as DB_PATH  # noqa: E402 - index.py와 같은 파일 (Phase 11-2)
 EMBED_MODEL = "BAAI/bge-small-en-v1.5"
 FIELDS = ["text", "page", "heading", "locations", "doc_id", "doc_label"]
 
