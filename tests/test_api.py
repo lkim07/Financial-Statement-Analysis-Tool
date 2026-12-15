@@ -37,7 +37,7 @@ def client(tmp_path, monkeypatch):
 
 
 def test_health(client):
-    assert client.get("/health").json() == {"status": "ok", "collection": "test", "documents": 1}
+    assert client.get("/health").json() == {"status": "ok", "collection": "test", "documents": 1, "llm": "not checked"}
 
 
 def test_list_docs(client):

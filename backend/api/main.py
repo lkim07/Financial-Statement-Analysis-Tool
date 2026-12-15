@@ -27,6 +27,7 @@ import access  # noqa: E402
 import auth_api  # noqa: E402
 from auth_api import check_quota, count_usage, current_user  # noqa: E402
 import uploads  # noqa: E402
+import upstream  # noqa: E402
 import compare  # noqa: E402
 import history  # noqa: E402
 from service import Deps, ask, report_summary  # noqa: E402
@@ -109,6 +110,7 @@ def build_worker():
 async def lifespan(app: FastAPI):
     if STATE.get("deps") is None:  # 테스트는 가짜 Deps를 미리 넣어 둔다
         STATE["deps"] = build_deps()
+        STATE["llm"] = upstream.check_openai(STATE["deps"].llm, STATE["deps"].model)  # 키가 죽었으면 지금 알린다
     if uploads.WORKER["worker"] is None:  # 테스트는 가짜 워커를 미리 넣어 둔다
         uploads.WORKER["worker"] = build_worker()
         uploads.WORKER["on_change"] = refresh_registry
@@ -121,6 +123,7 @@ async def lifespan(app: FastAPI):
 
 app = FastAPI(title="Evidence-Based Financial Report Analyst", lifespan=lifespan)
 auth_api.install(app)  # 로그인 API와 Origin 검사 (Phase 11-3). /health와 화면 파일 말고는 모두 로그인이 필요하다
+upstream.install(app)  # OpenAI 오류 -> 503/504와 알아볼 수 있는 문장 (500이 아니라)
 app.include_router(uploads.router)
 app.include_router(compare.router)
 app.include_router(history.router)
@@ -138,8 +141,10 @@ class AskRequest(BaseModel):
 
 @app.get("/health")
 def health():
+    """로그인 없이 보는 서버 상태. llm: 켜질 때 OpenAI 키와 모델을 확인한 결과 (자세한 이유는 서버 로그에만)."""
     deps = STATE["deps"]
-    return {"status": "ok", "collection": deps.collection, "documents": len(deps.registry)}
+    return {"status": "ok", "collection": deps.collection, "documents": len(deps.registry),
+            "llm": STATE.get("llm", "not checked")}
 
 
 def readable(user: dict) -> set[str]:

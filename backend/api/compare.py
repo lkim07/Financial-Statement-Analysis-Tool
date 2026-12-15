@@ -148,7 +148,8 @@ def events(question: str, company_ids: list[str], deps, user: dict | None = None
                 out["answer_id"] = STATE["save"]("compare", company_ids, question, out, user and user["id"])
             q.put({"type": "answer", "answer": out})
         except Exception as e:  # noqa: BLE001 - 무슨 오류든 화면에 알리고 연결을 닫는다
-            q.put({"type": "error", "message": f"{type(e).__name__}: {e}"})
+            from upstream import user_message
+            q.put({"type": "error", "message": user_message(e)})  # OpenAI 오류는 알아볼 수 있는 문장으로
         finally:
             q.put(done)
 
