@@ -16,6 +16,13 @@ docs/decisions.md when it is decided, and delete it here when it is done.
   Today the impact stays within that user's own answers (private folders, read-only tools). Record
   this in docs/design/auth.md and re-check it before any sharing between users.
 
+## Portfolio readiness
+
+- **Start from an empty data folder.** `data/sources.json` seeds the AMAT filings as `ready`, so a fresh
+  clone stops at startup ("collection has no chunks"). Either seed only when the processed data exists,
+  or start empty and let the user upload. Needed so a reviewer can run the README steps.
+- Screenshots or a short GIF in the README (citation click -> highlighted PDF; compare timeline).
+
 ## Evaluation (before Phase 12)
 
 - **Held-out eval set.** Golden questions were written from the same documents the pipeline was
