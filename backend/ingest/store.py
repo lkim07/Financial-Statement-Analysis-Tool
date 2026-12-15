@@ -308,6 +308,25 @@ def get_answer(conn: sqlite3.Connection, answer_id: int, user_id: int | None = N
     return _answer_row(conn, row, with_response=True) if row else None
 
 
+def delete_answers(conn: sqlite3.Connection, user_id: int, answer_id: int | None = None, kind: str | None = None,
+                   company_id: str | None = None) -> int:
+    """사용자가 자기 답변 기록을 지운다: 하나(answer_id) 또는 한꺼번에 (kind, 그 폴더). 지운 개수를 돌려준다.
+
+    user_id는 항상 조건에 들어간다: 남의 기록은 id를 알아도 지워지지 않는다."""
+    sql, args = "DELETE FROM answers WHERE user_id = ?", [user_id]
+    if answer_id is not None:
+        sql += " AND id = ?"
+        args.append(answer_id)
+    if kind is not None:
+        sql += " AND kind = ?"
+        args.append(kind)
+    if company_id is not None:
+        sql += " AND id IN (SELECT a.id FROM answers a, json_each(a.company_ids) j WHERE j.value = ?)"
+        args.append(company_id)
+    with conn:
+        return conn.execute(sql, args).rowcount
+
+
 def unfinished(conn: sqlite3.Connection) -> list[str]:
     """처리가 끝나지 않은 문서. 서버가 꺼질 때 하던 일이다 (고아 작업): 켜질 때 다시 대기열에 넣는다."""
     marks = ", ".join("?" * len(UNFINISHED))

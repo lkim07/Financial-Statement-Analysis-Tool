@@ -283,6 +283,15 @@ def set_password(conn, user_id: int, password: str) -> None:
         conn.execute("DELETE FROM sessions WHERE user_id = ?", (user_id,))
 
 
+def set_name(conn, user_id: int, name: str | None) -> None:
+    """표시 이름 (화면 오른쪽 위). 빈 값이면 이메일을 보여 준다."""
+    name = (name or "").strip() or None
+    if name and len(name) > 80:
+        raise AuthError("name is too long (80 characters at most)")
+    with conn:
+        conn.execute("UPDATE users SET name = ? WHERE id = ?", (name, user_id))
+
+
 def set_plan(conn, user_id: int, plan: str) -> None:
     if plan not in PLANS:
         raise AuthError(f"unknown plan '{plan}' (allowed: {', '.join(PLANS)})")

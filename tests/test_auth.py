@@ -170,3 +170,20 @@ def test_adopt_answers_gives_old_history_to_one_user(conn):
     assert [a["id"] for a in store.list_answers(conn, "ask", user_id=uid)] == [old]
     assert accounts.adopt_answers(conn, uid) == 0  # 두 번 돌려도 같다
     assert store.get_answer(conn, new, user_id=uid) is None  # 남의 기록은 건드리지 않는다
+
+
+def test_name_and_password_changes(client, conn):
+    accounts.create_user(conn, "a@example.com", PW)
+    client.post("/auth/login", json={"email": "a@example.com", "password": PW})
+    assert client.patch("/me", json={"name": " Demo "}).json()["name"] == "Demo"
+    assert client.patch("/me", json={"name": ""}).json()["name"] is None  # 비우면 이메일을 보여 준다
+    bad = client.post("/me/password", json={"current_password": "not my password", "new_password": "x" * 12})
+    assert bad.status_code == 400 and "current password" in bad.json()["detail"]
+    short = client.post("/me/password", json={"current_password": PW, "new_password": "short"})
+    assert short.status_code == 400 and "at least" in short.json()["detail"]
+    other = accounts.create_session(conn, accounts.find_user(conn, "a@example.com")["id"])  # 다른 기기
+    ok = client.post("/me/password", json={"current_password": PW, "new_password": "a new long password"})
+    assert ok.status_code == 200
+    assert client.get("/me").status_code == 200  # 이 브라우저는 새 세션으로 이어진다
+    assert accounts.session_user(conn, other) is None  # 다른 기기의 세션은 끝났다
+    assert accounts.authenticate(conn, "a@example.com", "a new long password")

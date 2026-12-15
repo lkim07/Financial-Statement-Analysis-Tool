@@ -23,6 +23,13 @@ docs/decisions.md when it is decided, and delete it here when it is done.
   or start empty and let the user upload. Needed so a reviewer can run the README steps.
 - Screenshots or a short GIF in the README (citation click -> highlighted PDF; compare timeline).
 
+## Accounts (after the closed beta)
+
+- **Self-serve plan changes.** Upgrading to a paid plan needs payments (e.g. Stripe checkout and
+  webhooks); until then the admin sets plans with `admin.py set-plan`. Settings shows the plan.
+- **Admin screen.** Invites, plans, disabling users and unlocking sign-ins are CLI-only; an admin page
+  in Settings would remove the need for server access.
+
 ## Evaluation (before Phase 12)
 
 - **Held-out eval set.** Golden questions were written from the same documents the pipeline was

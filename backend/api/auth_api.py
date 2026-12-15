@@ -4,6 +4,8 @@
     POST /auth/login    {email, password}                     -> session cookie
     POST /auth/logout                                         -> cookie removed
     GET  /me            the signed-in user (401 if none)
+    PATCH /me           {name}: display name
+    POST /me/password   {current_password, new_password}: ends every session, then signs this browser in again
 
 `current_user` is the dependency other endpoints will use (step 3). Tests replace it with
 app.dependency_overrides instead of signing in for every test.
@@ -97,6 +99,39 @@ def logout(request: Request, response: Response):
 @router.get("/me")
 def me(user: dict = Depends(current_user)):
     return user  # 사용량과 한도는 11-3 단계 4에서 더한다
+
+
+class ProfileIn(BaseModel):
+    name: str | None = Field(default=None, max_length=80)
+
+
+@router.patch("/me")
+def update_me(body: ProfileIn, user: dict = Depends(current_user)):
+    with db() as conn:
+        accounts.set_name(conn, user["id"], body.name)
+        return accounts.public(accounts.get_user(conn, user["id"]))
+
+
+class PasswordIn(BaseModel):
+    current_password: str = Field(max_length=200)
+    new_password: str = Field(max_length=200)
+
+
+@router.post("/me/password")
+def change_password(body: PasswordIn, response: Response, user: dict = Depends(current_user)):
+    """지금 비밀번호를 다시 확인한다: 잠깐 자리를 비운 사이 남이 이 브라우저로 바꾸지 못하게.
+    바꾸면 모든 세션을 끝낸다 (다른 기기에서 로그인해 둔 것까지). 이 브라우저는 새 세션으로 이어진다."""
+    with db() as conn:
+        try:
+            accounts.authenticate(conn, user["email"], body.current_password)  # 틀리면 실패 기록, 5번이면 잠금
+            accounts.set_password(conn, user["id"], body.new_password)
+        except accounts.TooManyAttempts as e:
+            raise HTTPException(429, str(e)) from e
+        except accounts.AuthError as e:
+            message = "current password is wrong" if "wrong email or password" in str(e) else str(e)
+            raise HTTPException(400, message) from e
+        set_cookie(response, accounts.create_session(conn, user["id"]))
+        return accounts.public(accounts.get_user(conn, user["id"]))
 
 
 async def check_origin(request: Request, call_next):

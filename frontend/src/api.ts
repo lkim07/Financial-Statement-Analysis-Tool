@@ -208,6 +208,17 @@ export type SavedAnswer = {
 export const listAnswers = (kind: "ask" | "compare", companyId?: string) =>
   getJson<SavedAnswer[]>(`/answers?kind=${kind}${companyId ? `&company_id=${encodeURIComponent(companyId)}` : ""}`);
 export const getAnswer = <T,>(id: number) => getJson<SavedAnswer & { response: T }>(`/answers/${id}`);
+/** 내 기록 하나 지우기 (서버는 남의 기록이면 404) */
+export const deleteAnswer = (id: number) => request<void>(`/answers/${id}`, { method: "DELETE" });
+/** 내 기록 모두 지우기: ask는 그 폴더만, compare는 전부 */
+export const clearAnswers = (kind: "ask" | "compare", companyId?: string) =>
+  request<{ deleted: number }>(`/answers?kind=${kind}${companyId ? `&company_id=${encodeURIComponent(companyId)}` : ""}`,
+                               { method: "DELETE" });
+
+// ---------- 내 계정 (Phase 11-3) ----------
+export const updateMe = (name: string) => sendJson<User>("PATCH", "/me", { name });
+export const changePassword = (currentPassword: string, newPassword: string) =>
+  sendJson<User>("POST", "/me/password", { current_password: currentPassword, new_password: newPassword });
 
 /** 같은 질문인가: 대소문자, 앞뒤 공백, 끝의 물음표는 무시한다 */
 export const sameQuestion = (a: string, b: string) => {
@@ -281,6 +292,7 @@ async function request<T>(path: string, init?: RequestInit): Promise<T> {
     const message = typeof detail === "string" ? detail : ((detail as { message?: string }).message ?? text);
     throw new ApiError(res.status, message);
   }
+  if (res.status === 204) return undefined as T; // 지우기: 돌려줄 내용이 없다
   return res.json();
 }
 

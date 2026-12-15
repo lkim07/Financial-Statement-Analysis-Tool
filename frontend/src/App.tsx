@@ -13,13 +13,15 @@ import { useCallback, useEffect, useRef, useState } from "react";
 import type { PointerEvent as ReactPointerEvent } from "react";
 import { AnswerPanel } from "./AnswerPanel";
 import {
-  ApiError, ask, docLabel, getAnswer, isWorking, listAnswers, listCompanies, listCompanyDocs, streamCompare,
+  ApiError, ask, clearAnswers, deleteAnswer, docLabel, getAnswer, isWorking, listAnswers, listCompanies, listCompanyDocs,
+  streamCompare,
 } from "./api";
 import type { AskResponse, Company, CompareResponse, Doc, SavedAnswer, Source, User } from "./api";
 import { ComparePanel } from "./ComparePanel";
 import type { CompareState } from "./ComparePanel";
 import { Dashboard } from "./Dashboard";
 import { Folders } from "./Folders";
+import Settings from "./Settings";
 import { PdfViewer } from "./PdfViewer";
 import "./App.css";
 
@@ -73,7 +75,12 @@ function saved(key: string): string | null {
 }
 
 /** user: 로그인한 사용자 (AuthGate가 넘긴다). 로그아웃하면 App이 통째로 사라져서 그 사람의 화면 상태도 같이 사라진다 */
-export default function App({ user, onSignOut }: { user: User; onSignOut: () => void }) {
+export default function App({ user, onSignOut, onUserChange }: {
+  user: User;
+  onSignOut: () => void;
+  onUserChange: (user: User) => void; // 이름이나 비밀번호를 바꾼 뒤 (Settings)
+}) {
+  const [settingsOpen, setSettingsOpen] = useState(false);
   // 새로고침해도 보던 탭으로 (Phase 10-7). 처음 여는 사람은 대시보드
   const [tab, setTabState] = useState<Tab>(() => {
     const t = saved(TAB_KEY);
@@ -289,6 +296,11 @@ export default function App({ user, onSignOut }: { user: User; onSignOut: () => 
     if (companyId && !asks[companyId]?.saved) loadSaved(companyId, true);
   }, [companyId, asks, loadSaved]);
 
+  // 기록 지우기: 지운 뒤 목록을 서버에서 다시 받는다. 지금 화면에 보이는 답은 그대로 둔다
+  const removeSaved = (ids: number[], reload: () => void) => {
+    Promise.all(ids.map((id) => deleteAnswer(id).catch(() => { /* 이미 없으면 그만 */ }))).finally(reload);
+  };
+
   const openSaved = async (cid: string, id: number) => {
     try {
       const r = await getAnswer<AskResponse>(id);
@@ -362,9 +374,12 @@ export default function App({ user, onSignOut }: { user: User; onSignOut: () => 
           <button type="button" className={tab === "compare" ? "active" : ""} onClick={() => setTab("compare")}>Compare</button>
         </nav>
         <div className="account">
-          <span title={user.plan === "unlimited" ? "Unlimited plan" : "Free plan"}>{user.name || user.email}</span>
+          <button type="button" className="account-name" title="Account settings" onClick={() => setSettingsOpen(true)}>
+            {user.name || user.email}
+          </button>
           <button type="button" onClick={onSignOut}>Sign out</button>
         </div>
+        {settingsOpen && <Settings user={user} onChanged={onUserChange} onClose={() => setSettingsOpen(false)} />}
       </header>
       {offline && <p className="offline">Cannot reach the API server. Retrying every few seconds…</p>}
       <div className="toasts" aria-live="polite">
@@ -423,11 +438,16 @@ export default function App({ user, onSignOut }: { user: User; onSignOut: () => 
                          error={current.error} answer={current.answer} selected={current.selected}
                          saved={current.saved ?? []} savedAt={current.savedAt}
                          onOpenSaved={(id) => companyId && openSaved(companyId, id)}
+                         onDeleteSaved={(ids) => companyId && removeSaved(ids, () => loadSaved(companyId, false))}
+                         onClearSaved={() => companyId && clearAnswers("ask", companyId)
+                           .finally(() => loadSaved(companyId, false))}
                          onAsk={onAsk} onSelect={(id) => companyId && setAsk(companyId, { selected: id })} />
           </div>
           <div hidden={tab !== "compare"} className="panel">
             <ComparePanel companies={companies} state={compare} onAsk={onCompare} onStop={stopCompare}
                           onOpenSaved={openCompareSaved}
+                          onDeleteSaved={(ids) => removeSaved(ids, () => loadCompareSaved(false))}
+                          onClearSaved={() => clearAnswers("compare").finally(() => loadCompareSaved(false))}
                           onSelect={(id) => setCompare((prev) => ({ ...prev, selected: id }))} />
           </div>
         </div>

@@ -45,5 +45,5 @@ export default function AuthGate() {
   if (user === undefined) return <div className="login-page"><p className="hint">Loading…</p></div>;
   if (user === null) return <Login onSignedIn={setUser} />;
   // key: 다른 사람으로 다시 로그인하면 앱 상태를 처음부터 (앞 사람의 답이 남지 않게)
-  return <App key={user.id} user={user} onSignOut={signOut} />;
+  return <App key={user.id} user={user} onSignOut={signOut} onUserChange={setUser} />;
 }

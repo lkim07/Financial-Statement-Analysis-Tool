@@ -108,3 +108,21 @@ def test_answers_belong_to_the_user_who_asked(conn):
     assert client.get(f"/answers/{theirs}").status_code == 404
     app.dependency_overrides.clear()
     assert client.get("/answers", params={"kind": "ask"}).status_code == 401  # 로그인하지 않으면 아무것도
+
+
+def test_users_delete_their_own_history(conn):
+    app = FastAPI()
+    app.include_router(history.router)
+    app.dependency_overrides[auth_api.current_user] = lambda: {"id": 1, "is_admin": False}
+    client = TestClient(app)
+    a = history.save("ask", ["vlo"], "one", ANSWER, user_id=1)
+    b = history.save("ask", ["vlo"], "two", ANSWER, user_id=1)
+    history.save("ask", ["lrcx"], "lam", ANSWER, user_id=1)
+    history.save("compare", ["vlo", "lrcx"], "both", ANSWER, user_id=1)
+    theirs = history.save("ask", ["vlo"], "theirs", ANSWER, user_id=2)
+    assert client.delete(f"/answers/{a}").status_code == 204
+    assert client.delete(f"/answers/{theirs}").status_code == 404  # 남의 기록은 지울 수 없다 (없는 것과 같다)
+    assert client.delete("/answers", params={"kind": "ask", "company_id": "vlo"}).json() == {"deleted": 1}  # b만
+    left = {(r["kind"], r["question"]) for r in conn.execute("SELECT kind, question FROM answers")}
+    assert left == {("ask", "lam"), ("compare", "both"), ("ask", "theirs")}  # 다른 폴더, 비교, 남의 것은 그대로
+    assert b not in [r["id"] for r in conn.execute("SELECT id FROM answers")]
