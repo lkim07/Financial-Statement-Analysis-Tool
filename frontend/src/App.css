@@ -183,3 +183,19 @@ button.danger:not(.link) { background: #b42318; color: white; border: 0; border-
 .repeat { display: flex; flex-wrap: wrap; gap: 8px; align-items: center; margin: 8px 0; padding: 8px 10px;
           background: #ddf4ff; border-radius: 6px; font-size: 0.85rem; }
 .repeat button { padding: 4px 10px; border: 1px solid #0969da; border-radius: 6px; background: white; color: #0969da; }
+/* ---------- 로그인 (Phase 11-3) ---------- */
+.top .account { margin-left: auto; display: flex; align-items: center; gap: 10px; font-size: 0.85rem; color: #656d76; }
+.top .account button { border: 1px solid #d0d7de; background: white; border-radius: 6px; padding: 4px 10px; color: #1f2328; }
+.login-page { min-height: 100vh; display: flex; flex-direction: column; align-items: center; justify-content: center;
+              gap: 12px; font-family: system-ui, sans-serif; color: #1f2328; background: #f6f8fa; }
+.login-card { width: min(380px, 92vw); display: flex; flex-direction: column; gap: 12px; padding: 28px;
+              background: white; border: 1px solid #d0d7de; border-radius: 12px; }
+.login-card h1 { font-size: 1.05rem; margin: 0 0 4px; }
+.login-card label { display: flex; flex-direction: column; gap: 4px; font-size: 0.85rem; font-weight: 600; }
+.login-card input { font: inherit; font-weight: 400; padding: 8px; border: 1px solid #d0d7de; border-radius: 6px; }
+.login-card .hint { margin: -4px 0 0; font-weight: 400; }
+.login-tabs { display: flex; gap: 4px; border-bottom: 1px solid #e5e7eb; }
+.login-tabs button { border: 0; background: none; padding: 6px 10px; color: #656d76; border-bottom: 2px solid transparent; }
+.login-tabs button.active { color: #0969da; border-bottom-color: #0969da; }
+.login-card .primary { padding: 9px; border: 0; border-radius: 6px; background: #1f6feb; color: white; }
+.login-card .primary:disabled { background: #8c959f; cursor: default; }

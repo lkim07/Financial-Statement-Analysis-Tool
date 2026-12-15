@@ -1,6 +1,54 @@
 // FastAPI(/ask, /docs/...)와 주고받는 데이터의 모양. backend/api/service.py의 ask()와 짝이다.
 
-export const API_URL = import.meta.env.VITE_API_URL ?? "http://127.0.0.1:8000";
+// 빈 값 = 화면과 같은 주소 (Phase 11-3). 개발: Vite가 API 경로를 8000으로 전달한다 (vite.config.ts).
+// 배포: FastAPI가 화면과 API를 같이 준다. 같은 주소여야 로그인 쿠키가 요청에 따라간다
+export const API_URL = import.meta.env.VITE_API_URL ?? "";
+
+// ---------- 로그인 (Phase 11-3, docs/design/auth.md) ----------
+
+export type User = { id: number; email: string; name: string | null; plan: "free" | "unlimited"; is_admin: boolean };
+
+// 세션이 끝났을 때(401) 화면을 로그인으로 돌린다. AuthGate가 등록한다
+let onUnauthorized: (() => void) | null = null;
+export function setUnauthorizedHandler(handler: (() => void) | null) {
+  onUnauthorized = handler;
+}
+function noteStatus(status: number) {
+  if (status === 401 && onUnauthorized) onUnauthorized();
+}
+
+/** 지금 로그인한 사용자. 로그인 전이면 null (401을 오류로 보지 않는다). */
+export async function getMe(): Promise<User | null> {
+  const res = await fetch(`${API_URL}/me`);
+  if (res.status === 401) return null;
+  if (!res.ok) throw new ApiError(res.status, await res.text());
+  return res.json();
+}
+
+async function authPost(path: string, body: object): Promise<User> {
+  const res = await fetch(`${API_URL}${path}`, {
+    method: "POST",
+    headers: { "Content-Type": "application/json" },
+    body: JSON.stringify(body),
+  });
+  if (!res.ok) {
+    let detail = await res.text();
+    try {
+      detail = JSON.parse(detail).detail ?? detail;
+    } catch {
+      /* 글자 그대로 */
+    }
+    throw new ApiError(res.status, typeof detail === "string" ? detail : JSON.stringify(detail));
+  }
+  return res.json();
+}
+
+export const login = (email: string, password: string) => authPost("/auth/login", { email, password });
+export const signup = (email: string, password: string, inviteCode: string, name?: string) =>
+  authPost("/auth/signup", { email, password, invite_code: inviteCode, name: name || null });
+export async function logout(): Promise<void> {
+  await fetch(`${API_URL}/auth/logout`, { method: "POST" });
+}
 
 export type Box = [number, number, number, number]; // [x0, y0, x1, y1], PDF 포인트, 왼쪽 위가 원점
 
@@ -45,6 +93,7 @@ export async function ask(question: string, companyId: string): Promise<AskRespo
     body: JSON.stringify({ question, company_id: companyId }), // 회사 경계 (decision 036)
   });
   if (!res.ok) {
+    noteStatus(res.status);
     throw new Error(`${res.status} ${res.statusText}: ${await res.text()}`);
   }
   return res.json();
@@ -94,6 +143,7 @@ export async function streamCompare(question: string, companyIds: string[], onEv
     signal,
   });
   if (!res.ok || !res.body) {
+    noteStatus(res.status);
     const text = await res.text();
     let detail = text;
     try {
@@ -220,6 +270,7 @@ export type Summary = {
 async function request<T>(path: string, init?: RequestInit): Promise<T> {
   const res = await fetch(`${API_URL}${path}`, init);
   if (!res.ok) {
+    noteStatus(res.status);
     const text = await res.text();
     let detail: unknown = text;
     try {

@@ -15,7 +15,7 @@ import { AnswerPanel } from "./AnswerPanel";
 import {
   ApiError, ask, docLabel, getAnswer, isWorking, listAnswers, listCompanies, listCompanyDocs, streamCompare,
 } from "./api";
-import type { AskResponse, Company, CompareResponse, Doc, SavedAnswer, Source } from "./api";
+import type { AskResponse, Company, CompareResponse, Doc, SavedAnswer, Source, User } from "./api";
 import { ComparePanel } from "./ComparePanel";
 import type { CompareState } from "./ComparePanel";
 import { Dashboard } from "./Dashboard";
@@ -72,7 +72,8 @@ function saved(key: string): string | null {
   }
 }
 
-export default function App() {
+/** user: 로그인한 사용자 (AuthGate가 넘긴다). 로그아웃하면 App이 통째로 사라져서 그 사람의 화면 상태도 같이 사라진다 */
+export default function App({ user, onSignOut }: { user: User; onSignOut: () => void }) {
   // 새로고침해도 보던 탭으로 (Phase 10-7). 처음 여는 사람은 대시보드
   const [tab, setTabState] = useState<Tab>(() => {
     const t = saved(TAB_KEY);
@@ -360,6 +361,10 @@ export default function App() {
           <button type="button" className={tab === "ask" ? "active" : ""} onClick={() => setTab("ask")}>Ask</button>
           <button type="button" className={tab === "compare" ? "active" : ""} onClick={() => setTab("compare")}>Compare</button>
         </nav>
+        <div className="account">
+          <span title={user.plan === "unlimited" ? "Unlimited plan" : "Free plan"}>{user.name || user.email}</span>
+          <button type="button" onClick={onSignOut}>Sign out</button>
+        </div>
       </header>
       {offline && <p className="offline">Cannot reach the API server. Retrying every few seconds…</p>}
       <div className="toasts" aria-live="polite">

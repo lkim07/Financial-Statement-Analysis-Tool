@@ -172,6 +172,12 @@ def create_user(conn, email: str, password: str, **kwargs) -> int:
 
 # --- 초대 코드와 가입 ------------------------------------------------------------------------------
 
+def normalize_code(code: str) -> str:
+    """'gkuh rrr4-r4ma', 'GKUHRRR4R4MA' -> 'GKUH-RRR4-R4MA'. 대소문자, 띄어쓰기, 붙임표는 사람마다 다르게 적는다."""
+    plain = re.sub(r"[^A-Z0-9]", "", (code or "").upper())
+    return "-".join(plain[i:i + 4] for i in range(0, len(plain), 4))
+
+
 def create_invite(conn, created_by: int | None = None, note: str | None = None, days: int = INVITE_DAYS) -> str:
     """코드는 한 번만 보여 준다. DB에는 해시만 남는다."""
     code = "-".join("".join(secrets.choice(CODE_ALPHABET) for _ in range(4)) for _ in range(3))
@@ -189,7 +195,7 @@ def signup(conn, email: str, password: str, invite_code: str, name: str | None =
     동시에 가입해도 한 명만 성공한다 (확인 따로, 쓰기 따로면 둘 다 통과한다).
     """
     email = normalize_email(email)
-    code_hash = _sha256((invite_code or "").strip().upper())
+    code_hash = _sha256(normalize_code(invite_code))
     now = _iso(_now())
     with conn:
         row = conn.execute("SELECT created_by FROM invites WHERE code_hash = ?", (code_hash,)).fetchone()
@@ -288,6 +294,12 @@ def disable(conn, user_id: int) -> None:
     with conn:
         conn.execute("UPDATE users SET disabled_at = ? WHERE id = ?", (_iso(_now()), user_id))
         conn.execute("DELETE FROM sessions WHERE user_id = ?", (user_id,))
+
+
+def unlock(conn, email: str) -> int:
+    """로그인 실패 기록을 지운다 (관리자: 본인 확인을 마친 사용자가 15분을 기다리지 않게)."""
+    with conn:
+        return conn.execute("DELETE FROM login_failures WHERE email = ?", (normalize_email(email),)).rowcount
 
 
 def temporary_password() -> str:

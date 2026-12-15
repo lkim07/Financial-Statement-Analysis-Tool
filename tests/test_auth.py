@@ -67,7 +67,7 @@ def test_signup_needs_a_valid_unused_invite(conn):
     with pytest.raises(accounts.AuthError, match="invite"):
         accounts.signup(conn, "a@example.com", PW, "WRONG-CODE-0000")
     assert accounts.find_user(conn, "a@example.com") is None  # 실패한 가입은 사용자를 남기지 않는다
-    uid = accounts.signup(conn, "a@example.com", PW, code.lower())  # 대소문자 상관없이
+    uid = accounts.signup(conn, "a@example.com", PW, code.lower().replace("-", ""))  # 소문자, 붙임표 없이도
     with pytest.raises(accounts.AuthError, match="invite"):
         accounts.signup(conn, "b@example.com", PW, code)  # 한 번만 쓸 수 있다
     assert conn.execute("SELECT used_by FROM invites").fetchone()[0] == uid
@@ -96,6 +96,8 @@ def test_login_throttles_after_five_failures(conn):
             accounts.authenticate(conn, "a@example.com", "wrong password!")
     with pytest.raises(accounts.TooManyAttempts):
         accounts.authenticate(conn, "a@example.com", PW)  # 맞는 비밀번호도 잠시 막힌다
+    accounts.unlock(conn, "A@example.com")  # 관리자가 풀면 바로 들어올 수 있다
+    assert accounts.authenticate(conn, "a@example.com", PW)["email"] == "a@example.com"
 
 
 def test_unknown_email_and_wrong_password_look_the_same(conn):
