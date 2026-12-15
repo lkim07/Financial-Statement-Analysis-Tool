@@ -1,0 +1,18 @@
+{"id": "u01", "company": "amat", "question": "revenue?"}
+{"id": "u02", "company": "amat", "question": "What was net income last year?"}
+{"id": "u03", "company": "amat", "question": "EPS"}
+{"id": "u04", "company": "amat", "question": "Who are the biggest customers?"}
+{"id": "u05", "company": "amat", "question": "What are the main risks?"}
+{"id": "u06", "company": "amat", "question": "How much cash do they have?"}
+{"id": "u07", "company": "amat", "question": "Is China important for them?"}
+{"id": "u08", "company": "lrcx", "question": "gross margin"}
+{"id": "u09", "company": "lrcx", "question": "Why did profit go up?"}
+{"id": "u10", "company": "lrcx", "question": "How many employees?"}
+{"id": "u11", "company": "lrcx", "question": "Any lawsuits?"}
+{"id": "u12", "company": "lrcx", "question": "What do they sell?"}
+{"id": "u13", "company": "vlo", "question": "dividends"}
+{"id": "u14", "company": "vlo", "question": "How did refining margins change?"}
+{"id": "u15", "company": "vlo", "question": "What happened to oil prices?"}
+{"id": "u16", "company": "vlo", "question": "Did they buy back shares?"}
+{"id": "u17", "company": "vlo", "question": "How much debt?"}
+{"id": "u18", "company": "vlo", "question": "Tell me about renewable diesel."}

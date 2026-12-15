@@ -164,6 +164,12 @@ def compare_stream(body: CompareIn, user: dict = Depends(current_user)):
     if deps is None:
         raise HTTPException(503, "server is starting")
     company_ids = check_companies(deps, body.company_ids, user)
+    from relevance import off_topic, refusal
+    blocked, score = off_topic(body.question, deps, company_ids)
+    if blocked:  # 범위 밖 질문: 에이전트를 시작하지 않는다 (rag/relevance.py)
+        print(f"[off-topic] user {user['id']} companies {company_ids} score {score:.3f}: {body.question[:120]!r}")
+        names = {d["company_id"]: d.get("company") or d["company_id"] for d in deps.registry}
+        raise HTTPException(422, refusal([names.get(c, c) for c in company_ids], score))
     check_quota(user, "question")  # 에이전트(LLM)를 시작하기 전에
     # X-Accel-Buffering: 프록시(nginx 등)가 이벤트를 모아 두지 않고 바로 보내게 (AWS 배포 때 필요)
     return StreamingResponse(events(body.question.strip(), company_ids, deps, user),

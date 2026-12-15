@@ -107,6 +107,11 @@ from another company (company isolation check).
 learned once by the LLM and then reused without it. In a test that swapped similar labels, a keyword
 guard rejected 2 mappings that the arithmetic checks alone would have accepted.
 
+**Off-topic gate (20 off-topic vs 108 real questions):** questions far from every filing chunk are refused
+before any LLM call. Golden questions alone suggested a clean threshold; short user-style questions
+("Who are the biggest customers?") overlapped with off-topic ones, so the threshold was lowered to refuse
+none of the real questions while still stopping 11 of 20 off-topic ones.
+
 **Caveat.** The golden questions were written during development from the same documents the pipeline
 was tuned on, so they are not a held-out test. A held-out set (unseen questions and an unseen company)
 is planned before these numbers are final ([backlog](docs/backlog.md)).

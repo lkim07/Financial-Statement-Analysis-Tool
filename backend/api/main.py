@@ -191,6 +191,14 @@ def post_ask(req: AskRequest, user: dict = Depends(current_user)):
     # 동기 함수(def)로 둔다: FastAPI가 스레드에서 돌려서, LLM을 기다리는 동안 서버가 멈추지 않는다
     if req.company_id not in readable(user):
         raise HTTPException(404, f"unknown folder: {req.company_id}")
+    from relevance import off_topic, refusal
+    blocked, score = off_topic(req.question, STATE["deps"], [req.company_id])
+    if blocked:  # 범위 밖 질문: 라우터도 검색도 LLM도 부르지 않는다. 한도도 쓰지 않는다
+        # 기준값을 다시 잴 때 쓸 수 있게 서버 로그에 남긴다 (진짜 질문이 막혔다면 여기서 보인다)
+        print(f"[off-topic] user {user['id']} company {req.company_id} score {score:.3f}: {req.question[:120]!r}")
+        name = next((d.get("company") for d in STATE["deps"].registry if d.get("company_id") == req.company_id),
+                    req.company_id)
+        raise HTTPException(422, refusal([name], score))
     check_quota(user, "question")  # LLM을 부르기 전에
     try:
         result = ask(req.question, STATE["deps"], k=req.k, route=req.route, decompose=req.decompose,

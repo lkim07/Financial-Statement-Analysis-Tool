@@ -6,6 +6,27 @@ Only choices with real alternatives are recorded here.
 
 ---
 
+## 055. Off-topic gate before any LLM call, threshold set by measurement (Phase 11-3)
+
+**Context.** The question box could be used as a free general-purpose chatbot (code, essays). Off-topic
+questions still paid for routing, retrieval and one LLM call before being answered "no evidence".
+
+**Decision.** Embed the question locally and compare it with the closest body chunk of the chosen
+companies; below RELEVANCE_MIN the request is refused with 422 and an example question: no router, no
+LLM, no quota used. Refusals are logged with their score. Other layers stay: scope rules in the
+instructions, citation checks, an output token cap, the daily quota.
+
+**Measurement (evals/eval_relevance.py).** Golden questions only (n=90): min 0.687 vs off-topic max 0.642,
+an apparent clean gap. Adding short user-style questions (n=18) broke it: "Who are the biggest
+customers?" scored 0.592. Threshold 0.55 refuses 0/108 real questions and stops 11/20 off-topic ones.
+Wrongly refusing a real question costs more than letting an odd one reach an LLM that can only answer
+from the filings.
+
+**Not done yet.** An LLM check for the 0.55-0.65 grey zone (the cascade the router uses), if the logs
+show real abuse.
+
+---
+
 ## 054. Own authentication for the closed beta (Phase 11-3)
 
 **Context.** Invite-only access, private folders per user, quotas. Google/GitHub sign-in and email
