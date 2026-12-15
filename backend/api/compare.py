@@ -25,7 +25,7 @@ from fastapi.responses import StreamingResponse
 from pydantic import BaseModel, Field
 
 sys.path.insert(0, str(Path(__file__).resolve().parents[1] / "agent"))
-from auth_api import current_user  # noqa: E402
+from auth_api import check_quota, count_usage, current_user  # noqa: E402
 
 COMPANY_ID = r"^[a-z0-9][a-z0-9-]{1,31}$"
 MAX_COMPANIES = 5
@@ -129,7 +129,7 @@ def check_companies(deps, company_ids: list[str], user: dict | None = None) -> l
     return ids
 
 
-def events(question: str, company_ids: list[str], deps, user_id: int | None = None):
+def events(question: str, company_ids: list[str], deps, user: dict | None = None):
     """에이전트를 다른 스레드에서 돌리고, 그 스레드가 보내는 이벤트를 차례로 흘려보낸다."""
     run_agent, context, chunk_view = STATE["run_agent"], STATE["context"], STATE["chunk_view"]
     q: queue.Queue = queue.Queue()
@@ -142,8 +142,10 @@ def events(question: str, company_ids: list[str], deps, user_id: int | None = No
             results = out.pop("results", [])  # 도구 결과 원문은 크다: 화면에는 답, 출처, trace만
             out["sources"] = build_views(out, deps, chunk_view, numbers_by_chunk(results))
             out["company_ids"] = company_ids
+            if user is not None:
+                count_usage(user, "question")  # 답이 나왔을 때만 센다 (Ask와 같은 한도)
             if STATE.get("save"):  # 답변 기록 (Phase 10-7): 보낸 답 그대로
-                out["answer_id"] = STATE["save"]("compare", company_ids, question, out, user_id)
+                out["answer_id"] = STATE["save"]("compare", company_ids, question, out, user and user["id"])
             q.put({"type": "answer", "answer": out})
         except Exception as e:  # noqa: BLE001 - 무슨 오류든 화면에 알리고 연결을 닫는다
             q.put({"type": "error", "message": f"{type(e).__name__}: {e}"})
@@ -162,8 +164,9 @@ def compare_stream(body: CompareIn, user: dict = Depends(current_user)):
     if deps is None:
         raise HTTPException(503, "server is starting")
     company_ids = check_companies(deps, body.company_ids, user)
+    check_quota(user, "question")  # 에이전트(LLM)를 시작하기 전에
     # X-Accel-Buffering: 프록시(nginx 등)가 이벤트를 모아 두지 않고 바로 보내게 (AWS 배포 때 필요)
-    return StreamingResponse(events(body.question.strip(), company_ids, deps, user["id"]),
+    return StreamingResponse(events(body.question.strip(), company_ids, deps, user),
                              media_type="text/event-stream",
                              headers={"Cache-Control": "no-cache", "X-Accel-Buffering": "no"})
 

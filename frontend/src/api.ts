@@ -6,7 +6,24 @@ export const API_URL = import.meta.env.VITE_API_URL ?? "";
 
 // ---------- 로그인 (Phase 11-3, docs/design/auth.md) ----------
 
-export type User = { id: number; email: string; name: string | null; plan: "free" | "unlimited"; is_admin: boolean };
+export type Quota = { used: number; limit: number | null; resets_at: string }; // limit null = 무제한
+export type User = {
+  id: number; email: string; name: string | null; plan: "free" | "unlimited"; is_admin: boolean;
+  usage?: { question: Quota; upload: Quota }; // GET /me가 준다 (Phase 11-3 사용량 한도)
+};
+
+/** 서버 오류 응답 -> ApiError. detail이 글자면 그대로, 객체면 그 message (예: 429 한도 초과) */
+async function apiError(res: Response): Promise<ApiError> {
+  const text = await res.text();
+  let detail: unknown = text;
+  try {
+    detail = JSON.parse(text).detail ?? text;
+  } catch {
+    /* JSON이 아니면 글자 그대로 */
+  }
+  const message = typeof detail === "string" ? detail : ((detail as { message?: string }).message ?? text);
+  return new ApiError(res.status, message || `${res.status} ${res.statusText}`);
+}
 
 // 세션이 끝났을 때(401) 화면을 로그인으로 돌린다. AuthGate가 등록한다
 let onUnauthorized: (() => void) | null = null;
@@ -94,7 +111,7 @@ export async function ask(question: string, companyId: string): Promise<AskRespo
   });
   if (!res.ok) {
     noteStatus(res.status);
-    throw new Error(`${res.status} ${res.statusText}: ${await res.text()}`);
+    throw await apiError(res);
   }
   return res.json();
 }
@@ -144,14 +161,7 @@ export async function streamCompare(question: string, companyIds: string[], onEv
   });
   if (!res.ok || !res.body) {
     noteStatus(res.status);
-    const text = await res.text();
-    let detail = text;
-    try {
-      detail = JSON.parse(text).detail ?? text;
-    } catch {
-      /* 글자 그대로 */
-    }
-    throw new ApiError(res.status, typeof detail === "string" ? detail : JSON.stringify(detail));
+    throw await apiError(res);
   }
   const reader = res.body.getReader();
   const decoder = new TextDecoder();
@@ -282,15 +292,7 @@ async function request<T>(path: string, init?: RequestInit): Promise<T> {
   const res = await fetch(`${API_URL}${path}`, init);
   if (!res.ok) {
     noteStatus(res.status);
-    const text = await res.text();
-    let detail: unknown = text;
-    try {
-      detail = JSON.parse(text).detail ?? text;
-    } catch {
-      /* JSON이 아니면 글자 그대로 */
-    }
-    const message = typeof detail === "string" ? detail : ((detail as { message?: string }).message ?? text);
-    throw new ApiError(res.status, message);
+    throw await apiError(res);
   }
   if (res.status === 204) return undefined as T; // 지우기: 돌려줄 내용이 없다
   return res.json();

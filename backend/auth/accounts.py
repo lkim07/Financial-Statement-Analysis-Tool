@@ -63,6 +63,13 @@ CREATE TABLE IF NOT EXISTS login_failures (
     created_at TEXT NOT NULL
 );
 CREATE INDEX IF NOT EXISTS login_failures_email ON login_failures (email, created_at);
+CREATE TABLE IF NOT EXISTS usage_events (        -- 사용량 한도 (quotas.py): 질문, 업로드 한 번에 한 줄
+    id         INTEGER PRIMARY KEY AUTOINCREMENT,
+    user_id    INTEGER NOT NULL REFERENCES users(id),
+    kind       TEXT NOT NULL,                    -- 'question' | 'upload'
+    created_at TEXT NOT NULL
+);
+CREATE INDEX IF NOT EXISTS usage_events_user ON usage_events (user_id, kind, created_at);
 """
 
 MIN_PASSWORD = 10

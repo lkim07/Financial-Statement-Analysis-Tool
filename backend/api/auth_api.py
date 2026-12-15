@@ -23,6 +23,7 @@ from pydantic import BaseModel, Field
 
 sys.path.insert(0, str(Path(__file__).resolve().parents[1] / "auth"))
 import accounts  # noqa: E402
+import quotas  # noqa: E402
 
 COOKIE = "session"
 # 운영(HTTPS)에서는 반드시 Secure. 로컬 http 개발에서 브라우저가 쿠키를 버리면 COOKIE_SECURE=0
@@ -98,7 +99,61 @@ def logout(request: Request, response: Response):
 
 @router.get("/me")
 def me(user: dict = Depends(current_user)):
-    return user  # 사용량과 한도는 11-3 단계 4에서 더한다
+    with db() as conn:
+        return {**user, "usage": quotas.status(conn, user)}
+
+
+def check_quota(user: dict, kind: str) -> None:
+    """한도에 닿았으면 429. 비용이 드는 일(LLM, LlamaParse)을 시작하기 전에 부른다."""
+    with db() as conn:
+        try:
+            quotas.check(conn, user, kind)
+        except quotas.QuotaExceeded as e:
+            raise HTTPException(429, e.detail()) from e
+
+
+def count_usage(user: dict, kind: str) -> None:
+    """일이 끝난 뒤에 한 번 센다. 기록이 실패해도 사용자의 답은 막지 않는다."""
+    try:
+        with db() as conn:
+            quotas.record(conn, user["id"], kind)
+    except Exception as e:  # noqa: BLE001
+        print(f"[quota] could not record {kind} for user {user['id']}: {e}")
+
+
+class ProfileIn(BaseModel):
+    name: str | None = Field(default=None, max_length=80)
+
+
+@router.patch("/me")
+def update_me(body: ProfileIn, user: dict = Depends(current_user)):
+    with db() as conn:
+        accounts.set_name(conn, user["id"], body.name)
+        fresh = accounts.public(accounts.get_user(conn, user["id"]))
+        return {**fresh, "usage": quotas.status(conn, fresh)}
+
+
+class PasswordIn(BaseModel):
+    current_password: str = Field(max_length=200)
+    new_password: str = Field(max_length=200)
+
+
+@router.post("/me/password")
+def change_password(body: PasswordIn, response: Response, user: dict = Depends(current_user)):
+    """지금 비밀번호를 다시 확인한다: 잠깐 자리를 비운 사이 남이 이 브라우저로 바꾸지 못하게.
+    바꾸면 모든 세션을 끝낸다 (다른 기기에서 로그인해 둔 것까지). 이 브라우저는 새 세션으로 이어진다."""
+    with db() as conn:
+        try:
+            accounts.authenticate(conn, user["email"], body.current_password)  # 틀리면 실패 기록, 5번이면 잠금
+            accounts.set_password(conn, user["id"], body.new_password)
+        except accounts.TooManyAttempts as e:
+            raise HTTPException(429, str(e)) from e
+        except accounts.AuthError as e:
+            message = "current password is wrong" if "wrong email or password" in str(e) else str(e)
+            raise HTTPException(400, message) from e
+        set_cookie(response, accounts.create_session(conn, user["id"]))
+        fresh = accounts.public(accounts.get_user(conn, user["id"]))
+        return {**fresh, "usage": quotas.status(conn, fresh)}
 
 
 class ProfileIn(BaseModel):

@@ -220,3 +220,6 @@ button.danger:not(.link) { background: #b42318; color: white; border: 0; border-
 .modal input { font: inherit; padding: 6px 8px; border: 1px solid #d0d7de; border-radius: 6px; flex: 1; }
 .modal .stack { display: flex; flex-direction: column; gap: 8px; }
 .modal .row { display: flex; gap: 8px; }
+.top .account .quota { font-size: 0.8rem; color: #656d76; }
+.top .account .quota.empty { color: #b42318; }
+.modal .usage { margin: 6px 0; padding-left: 18px; color: #1f2328; }

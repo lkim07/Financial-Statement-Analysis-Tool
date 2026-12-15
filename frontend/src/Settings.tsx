@@ -1,5 +1,11 @@
 import { useState, type FormEvent } from "react";
-import { ApiError, changePassword, updateMe, type User } from "./api";
+import { ApiError, changePassword, updateMe, type Quota, type User } from "./api";
+
+/** '12 of 30 used today · resets Jan 1, 4:00 PM' (초기화 시각은 사용자의 시간대로) */
+function quotaText(q: Quota, period: string): string {
+  const reset = new Date(q.resets_at).toLocaleString(undefined, { month: "short", day: "numeric", hour: "numeric", minute: "2-digit" });
+  return q.limit === null ? `${q.used} used ${period} (no limit)` : `${q.used} of ${q.limit} used ${period} · resets ${reset}`;
+}
 
 const PLAN_TEXT: Record<User["plan"], string> = {
   free: "Free: 30 questions a day (Ask and Compare together) and 10 PDF uploads a month.",
@@ -87,6 +93,12 @@ export default function Settings({ user, onChanged, onClose }: {
         <section>
           <h3>Plan</h3>
           <p>{PLAN_TEXT[user.plan]}</p>
+          {user.usage && (
+            <ul className="usage">
+              <li>Questions: {quotaText(user.usage.question, "today")}</li>
+              <li>PDF uploads: {quotaText(user.usage.upload, "this month")}</li>
+            </ul>
+          )}
           {user.plan === "free" && (
             <p className="hint">This is a closed beta: to change your plan, ask the owner.</p>
           )}

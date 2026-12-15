@@ -7,8 +7,11 @@ number-reading tools answer poorly: **why did profit change?**
 > **Status (December 2026):** runs locally and in Docker. AWS deployment and an invite-only closed
 > beta are in progress ([roadmap](#roadmap)).
 
-<!-- Screenshots: add docs/images/dashboard.png (waterfall + highlighted PDF) and
-     docs/images/compare.png (agent timeline) here. A short GIF of clicking a citation works best. -->
+![Click a citation: the PDF opens at that page with the evidence highlighted](docs/images/ask-citation.gif)
+
+| Net income bridge and key metrics | Comparison agent with checked answer |
+|---|---|
+| ![Dashboard](docs/images/dashboard.png) | ![Compare](docs/images/compare.png) |
 
 ## Why this project
 

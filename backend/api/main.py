@@ -25,7 +25,7 @@ ROOT = Path(__file__).resolve().parents[1]
 sys.path[:0] = [str(Path(__file__).resolve().parent), str(ROOT / "rag"), str(ROOT / "ingest"), str(ROOT / "numbers")]
 import access  # noqa: E402
 import auth_api  # noqa: E402
-from auth_api import current_user  # noqa: E402
+from auth_api import check_quota, count_usage, current_user  # noqa: E402
 import uploads  # noqa: E402
 import compare  # noqa: E402
 import history  # noqa: E402
@@ -191,6 +191,7 @@ def post_ask(req: AskRequest, user: dict = Depends(current_user)):
     # 동기 함수(def)로 둔다: FastAPI가 스레드에서 돌려서, LLM을 기다리는 동안 서버가 멈추지 않는다
     if req.company_id not in readable(user):
         raise HTTPException(404, f"unknown folder: {req.company_id}")
+    check_quota(user, "question")  # LLM을 부르기 전에
     try:
         result = ask(req.question, STATE["deps"], k=req.k, route=req.route, decompose=req.decompose,
                      company=req.company_id)
@@ -199,6 +200,7 @@ def post_ask(req: AskRequest, user: dict = Depends(current_user)):
 
     except LookupError as e:
         raise HTTPException(404, str(e)) from e
+    count_usage(user, "question")  # 답이 나왔을 때만 센다
     result["answer_id"] = history.save("ask", [req.company_id], req.question, result, user_id=user["id"])
     return result
 

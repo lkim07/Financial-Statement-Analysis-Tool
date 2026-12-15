@@ -32,7 +32,7 @@ from pydantic import BaseModel, Field
 import storage
 import store
 from access import company_for, describe, document_for, readable_company_ids
-from auth_api import current_user
+from auth_api import check_quota, count_usage, current_user
 from detect import cover_text, detect_cover, fiscal_year_of, same_company
 
 from paths import DATA  # noqa: E402 - 경로는 한 곳에서 (Phase 11-2)
@@ -210,6 +210,7 @@ def upload_document(company_id: str, file: UploadFile = File(...),
         company = company_for(conn, user, company_id, write=True)  # 파일을 받기 전에: 남의 폴더면 읽지도 않는다
     if company.get("deleting"):
         raise HTTPException(409, "this folder is being deleted")
+    check_quota(user, "upload")  # 파일을 받기 전에 (같은 파일을 다시 올려도 한도에 닿았으면 막힌다: 단순함 우선)
 
     tmp, sha = save_upload(file)
     try:
@@ -256,6 +257,7 @@ def upload_document(company_id: str, file: UploadFile = File(...),
             saved = store.get_document(conn, doc_id)
 
         storage.put(doc["file"], tmp)  # 임시 파일(서버 디스크) -> 저장소 (Phase 11-2b)
+        count_usage(user, "upload")  # 새로 받은 문서만 센다 (같은 파일은 위에서 이미 돌아갔다)
         worker().submit(doc_id)
         return {"document": saved, "created": True, "detected": cover}
     finally:
