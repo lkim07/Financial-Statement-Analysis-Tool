@@ -54,14 +54,19 @@ Every company folder has an owner:
 | Folder | `companies.owner_id` | Who sees it | Who may change it |
 |---|---|---|---|
 | Shared sample (amat, lrcx, vlo) | NULL | everyone signed in | admin only |
-| User folder | the user's id | that user | that user |
+| User folder (also the admin's) | the user's id | that user | that user |
+
+Every new folder starts private, the admin's too. Only the admin can turn one of their folders into a
+shared sample, or take a sample back (`POST /companies/{id}/share`). The admin cannot see other
+users' private folders. To see the app as a normal user, the admin uses a second, normal test account.
 
 Rules, enforced in one dependency that every endpoint uses:
 
 - List folders: shared + mine.
 - Read (dashboard, PDF, ask, compare, answer history): shared or mine.
 - Write (upload, rename, delete, move, reprocess): mine only (shared: admin only).
-- Someone else's folder answers **404**, not 403, so folder ids cannot be probed.
+- Someone else's folder answers **404**, not 403, so folder ids cannot be probed. A shared sample that
+  the user may read but not change answers 403.
 - Compare: every company in the question must be readable by the user.
 - Answer history and feedback rows carry `user_id`; each user sees only their own.
 
@@ -69,6 +74,9 @@ Rules, enforced in one dependency that every endpoint uses:
 doc ids, chunk ids, Milvus filters and file paths. Two users could both want 'lrcx'. New folders get a
 server-made prefix: `u{user_id}-{slug}` (e.g. `u7-lrcx`). The shared samples keep their ids, so evals
 and scripts keep working. The UI shows the folder name and ticker, never the id.
+
+**History from before sign-in.** Answers saved before accounts existed have no `user_id`; the admin
+CLI `adopt-answers` gives them to one user (decided: the admin).
 
 ## Quotas
 
@@ -126,6 +134,7 @@ Existing folders (amat, lrcx, vlo) stay `owner_id = NULL` (shared).
 | POST | /auth/login | email, password -> session cookie |
 | POST | /auth/logout | delete the session |
 | GET | /me | user, plan, usage and limits (401 if not signed in) |
+| POST | /companies/{id}/share | admin only: `{shared: true}` makes a folder a sample, `false` makes it private |
 
 Every other endpoint requires a session (401 otherwise), except `/health` and the static frontend.
 
@@ -138,6 +147,8 @@ python backend/auth/admin.py reset-password --email ...            # prints a te
 python backend/auth/admin.py set-plan --email ... --plan unlimited
 python backend/auth/admin.py disable --email ...                   # ends sessions
 python backend/auth/admin.py users
+python backend/auth/admin.py unlock --email ...                    # clear the 5-failure sign-in lock
+python backend/auth/admin.py adopt-answers --email ...             # answers saved before sign-in existed
 ```
 
 ## Frontend

@@ -10,6 +10,7 @@ pytest.importorskip("multipart")  # FastAPI가 파일 업로드(폼) 처리에 �
 pymupdf = pytest.importorskip("pymupdf")
 from fastapi.testclient import TestClient  # noqa: E402
 
+import auth_api  # noqa: E402
 import main  # noqa: E402
 import store  # noqa: E402
 import uploads  # noqa: E402
@@ -30,6 +31,16 @@ def cover_pdf(form="Form 10-K", fy_line="For the fiscal year ended June 29, 2025
     return data
 
 
+# 로그인 대신 (Phase 11-3): 이 사용자로 바꿔 끼운다. 폴더는 이 사람의 것으로 바로 넣는다
+# (API로 만들면 id 앞에 'u1-'이 붙는다: test_company_folder_rules)
+USER = {"id": 1, "email": "owner@example.com", "name": None, "plan": "free", "is_admin": False}
+
+
+def folder(company_id, name, ticker=None, owner_id=1):
+    with store.connect() as c:
+        store.add_company(c, company_id, name, ticker, owner_id=owner_id)
+
+
 class FakeWorker:
     def __init__(self):
         self.jobs = []
@@ -47,9 +58,11 @@ def client(tmp_path, monkeypatch):
                               collection="test", registry=[])
     uploads.WORKER["worker"] = FakeWorker()
     uploads.WORKER["on_change"] = lambda: None
+    main.app.dependency_overrides[auth_api.current_user] = lambda: USER
     with TestClient(main.app) as c:
-        c.post("/companies", json={"company_id": "lrcx", "name": "Lam Research", "ticker": "LRCX"})
+        folder("lrcx", "Lam Research", "LRCX")
         yield c
+    main.app.dependency_overrides.clear()
     main.STATE.clear()
     uploads.WORKER.update(worker=None, on_change=None)
 
@@ -60,9 +73,12 @@ def upload(client, data, company="lrcx", **form):
 
 
 def test_company_folder_rules(client):
-    assert client.post("/companies", json={"company_id": "lrcx", "name": "Lam"}).status_code == 409
+    r = client.post("/companies", json={"company_id": "lam", "name": "Lam"})
+    assert r.status_code == 201 and r.json()["company_id"] == "u1-lam"  # 사람마다 다른 id: 'lam'이 겹치지 않는다
+    assert r.json()["shared"] is False and r.json()["read_only"] is False
+    assert client.post("/companies", json={"company_id": "lam", "name": "Lam"}).status_code == 409
     assert client.post("/companies", json={"company_id": "Bad Id!", "name": "x y"}).status_code == 422
-    assert client.get("/companies").json()[0]["company_id"] == "lrcx"
+    assert [c["company_id"] for c in client.get("/companies").json()] == ["lrcx", "u1-lam"]
 
 
 def test_upload_reads_cover_and_queues(client, tmp_path):
@@ -193,8 +209,8 @@ def test_built_in_documents_cannot_be_deleted(client):
 
 
 def test_delete_folder(client):
-    client.post("/companies", json={"company_id": "empty", "name": "Empty folder"})
-    assert client.delete("/companies/empty").status_code == 200  # 빈 폴더는 바로
+    empty = client.post("/companies", json={"company_id": "empty", "name": "Empty folder"}).json()["company_id"]
+    assert client.delete(f"/companies/{empty}").status_code == 200  # 빈 폴더는 바로
     upload(client, cover_pdf())
     r = client.delete("/companies/lrcx")  # 문서가 있으면 문서를 모두 지우기로 표시, 폴더는 워커가 마지막에
     assert r.status_code == 202 and r.json()["documents"] == ["lrcx-10k-fy2025"]
@@ -214,7 +230,7 @@ def test_folder_with_built_in_documents_cannot_be_deleted(client):
 
 def test_move_to_the_right_folder(client, tmp_path):
     """Applied Materials 10-K를 Lam 폴더에 잘못 올렸다 -> AMAT 폴더로 옮긴다."""
-    client.post("/companies", json={"company_id": "amat", "name": "Applied Materials", "ticker": "AMAT"})
+    folder("amat", "Applied Materials", "AMAT")
     r = upload(client, cover_pdf(name="Applied Materials, Inc.", fy_line="For the fiscal year ended October 26, 2025"))
     assert "company mismatch" in r.json()["document"]["warning"]
     assert client.post("/documents/lrcx-10k-fy2025/move", json={"company_id": "amat"}).status_code == 409  # 처리 중
@@ -235,7 +251,7 @@ def test_move_to_the_right_folder(client, tmp_path):
 
 
 def test_move_conflicts_and_rules(client, tmp_path):
-    client.post("/companies", json={"company_id": "amat", "name": "Applied Materials"})
+    folder("amat", "Applied Materials")
     upload(client, cover_pdf())
     upload(client, cover_pdf(extra="another copy"), company="amat")
     with store.connect() as c:

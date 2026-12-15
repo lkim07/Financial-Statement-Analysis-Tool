@@ -113,6 +113,7 @@ button.danger:not(.link) { background: #b42318; color: white; border: 0; border-
 .badge { margin-left: 6px; font-size: 11px; padding: 1px 6px; border-radius: 10px; }
 .badge.working { background: #fdf3dd; color: #8a5a00; }
 .badge.failed { background: #fbebeb; color: #b42318; }
+.badge.sample { background: #ddf4ff; color: #0969da; } /* 공유 샘플 (Phase 11-3) */
 .doc { padding: 6px; border: 1px solid #e3e1db; border-radius: 6px; margin-bottom: 6px; }
 .doc-head strong { overflow-wrap: anywhere; }
 .doc.failed { border-color: #f1b5b2; }

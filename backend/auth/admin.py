@@ -6,6 +6,7 @@
     uv run --project backend python backend/auth/admin.py set-plan --email a@b.com --plan unlimited
     uv run --project backend python backend/auth/admin.py disable --email a@b.com
     uv run --project backend python backend/auth/admin.py unlock --email a@b.com      # 로그인 5번 실패 잠금 풀기
+    uv run --project backend python backend/auth/admin.py adopt-answers --email you@example.com  # 로그인 전 답변 기록 가져오기
     uv run --project backend python backend/auth/admin.py users
 
 Docker 안에서: docker compose exec app python backend/auth/admin.py users
@@ -34,7 +35,7 @@ def main(argv=None) -> None:
     p = sub.add_parser("invite")
     p.add_argument("--note")
     p.add_argument("--days", type=int, default=accounts.INVITE_DAYS)
-    for name in ("reset-password", "disable", "unlock"):
+    for name in ("reset-password", "disable", "unlock", "adopt-answers"):
         sub.add_parser(name).add_argument("--email", required=True)
     p = sub.add_parser("set-plan")
     p.add_argument("--email", required=True)
@@ -70,6 +71,9 @@ def main(argv=None) -> None:
             elif args.command == "unlock":
                 n = accounts.unlock(conn, args.email)
                 print(f"{args.email}: cleared {n} failed sign-in(s)")
+            elif args.command == "adopt-answers":
+                user = user_or_exit(conn, args.email)
+                print(f"{accounts.adopt_answers(conn, user['id'])} answer(s) now belong to {user['email']}")
             elif args.command == "users":
                 for u in conn.execute("SELECT * FROM users ORDER BY id"):
                     flags = " admin" if u["is_admin"] else ""

@@ -382,7 +382,7 @@ export default function App({ user, onSignOut }: { user: User; onSignOut: () => 
                onSelect={selectCompany}
                onChanged={(cid) => { refreshDocs(cid).catch(() => {}); refreshCompanies().catch(() => {}); }}
                onCreated={(c) => { setCompanies((prev) => [...prev, c]); selectCompany(c.company_id); }}
-               onDeleted={() => { refreshCompanies().catch(() => {}); }} movingTo={movingTo} />
+               onDeleted={() => { refreshCompanies().catch(() => {}); }} movingTo={movingTo} isAdmin={user.is_admin} />
       {sideW > 0 && <div
         className="divider side"
         role="separator"

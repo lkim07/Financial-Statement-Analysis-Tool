@@ -306,6 +306,8 @@ export type Company = {
   ticker: string | null;
   documents: Record<string, number>; // 상태별 문서 수
   deleting?: number; // 1이면 지우는 중: 문서를 다 지우면 워커가 폴더도 지운다
+  shared?: boolean; // 공유 샘플: 로그인한 누구나 본다 (Phase 11-3)
+  read_only?: boolean; // 이 사용자는 바꿀 수 없다 (공유 샘플은 관리자만 바꾼다): 업로드, 이름, 지우기 버튼을 감춘다
 };
 
 export const STEPS = ["uploaded", "parsing", "chunking", "indexing", "extracting", "ready"] as const;
@@ -353,6 +355,9 @@ export const listCompanies = () => getJson<Company[]>("/companies");
 export const createCompany = (company_id: string, name: string, ticker?: string) =>
   sendJson<Company>("POST", "/companies", { company_id, name, ticker: ticker || null });
 export const listCompanyDocs = (companyId: string) => getJson<Doc[]>(`/companies/${companyId}/documents`);
+/** 관리자만: 내 폴더를 공유 샘플로 (shared=true), 또는 다시 내 비공개 폴더로 */
+export const shareCompany = (companyId: string, shared: boolean) =>
+  sendJson<Company>("POST", `/companies/${companyId}/share`, { shared });
 export const renameCompany = (companyId: string, name: string, ticker: string) =>
   sendJson<Company>("PATCH", `/companies/${companyId}`, { name, ticker: ticker || null });
 export const deleteCompany = (companyId: string) => request<unknown>(`/companies/${companyId}`, { method: "DELETE" });

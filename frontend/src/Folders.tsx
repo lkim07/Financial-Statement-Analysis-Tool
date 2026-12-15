@@ -5,12 +5,13 @@
 // 이름 바꾸기: 폴더는 이름과 티커만 (company_id는 청크와 필터의 열쇠라 그대로), 문서는 표시 이름만
 // (인용 라벨 'FY2025 10-K'는 그대로). 지우기: 사용자가 올린 문서와 빈 폴더만, 한 번 더 묻고.
 // 옮기기: 잘못된 폴더에 올린 문서를 다른 폴더로 (서버가 새 폴더에서 다시 처리한다, 파싱 비용 없음).
+// 공유 샘플(Phase 11-3): 누구나 보지만 바꾸는 버튼은 감춘다 (서버도 403으로 막는다). 관리자는 폴더를 샘플로 공유한다.
 import { Fragment, useEffect, useRef, useState } from "react";
 import type { DragEvent } from "react";
 import type { Company, Doc, UploadResult } from "./api";
 import {
   ApiError, STEPS, canDelete, correctDoc, createCompany, deleteCompany, deleteDoc, docLabel, isWorking,
-  moveDoc, renameCompany, renameDoc, retryDoc, uploadDoc,
+  moveDoc, renameCompany, renameDoc, retryDoc, shareCompany, uploadDoc,
 } from "./api";
 
 type Props = {
@@ -24,6 +25,7 @@ type Props = {
   onCreated: (company: Company) => void;
   onDeleted: (companyId: string) => void;
   movingTo: Record<string, string>; // 옛 doc_id -> 옮겨 가는 폴더 이름
+  isAdmin: boolean; // 관리자: '샘플로 공유' 메뉴가 보인다
 };
 
 const STEP_TEXT: Record<string, string> = {
@@ -32,9 +34,9 @@ const STEP_TEXT: Record<string, string> = {
   deleting: "Deleting…",
 };
 
-/** 'Lam Research' + 'LRCX' -> 'lrcx'. 서버 규칙: 소문자, 숫자, -, 2~32자 */
+/** 'Lam Research' + 'LRCX' -> 'lrcx'. 서버 규칙: 소문자, 숫자, -. 서버가 앞에 'u{사용자}-'를 붙이므로 24자까지 */
 const slug = (name: string, ticker: string) =>
-  (ticker || name).toLowerCase().replace(/[^a-z0-9]+/g, "-").replace(/^-+|-+$/g, "").slice(0, 32);
+  (ticker || name).toLowerCase().replace(/[^a-z0-9]+/g, "-").replace(/^-+|-+$/g, "").slice(0, 24);
 
 /** 한 번에 하나만 편집한다: 무엇을 편집 중인지 */
 type Editing =
@@ -48,7 +50,7 @@ type Editing =
   | null;
 
 export function Folders(props: Props) {
-  const { companies, companyId, docs, collapsed, onToggle, onSelect, onChanged, onCreated, onDeleted, movingTo } = props;
+  const { companies, companyId, docs, collapsed, onToggle, onSelect, onChanged, onCreated, onDeleted, movingTo, isAdmin } = props;
   const [menu, setMenu] = useState<string | null>(null); // ⋯ 메뉴가 열린 폴더
   const menuRef = useRef<HTMLDivElement>(null);
 
@@ -110,13 +112,15 @@ export function Folders(props: Props) {
       } catch (e) {
         if (e instanceof ApiError && e.status === 422) {
           setNeedYear(file); // 표지에서 회계연도를 못 읽었다: 사용자에게 묻는다
-          throw new Error(`${e.message} Enter it below.`); // 서버가 프록시인지 아닌지에 맞춰 설명한다
+          throw new Error(`${e.message} Enter it below.`, { cause: e }); // 서버가 프록시인지 아닌지에 맞춰 설명한다
         }
         throw e;
       }
     });
 
   const current = companies.find((c) => c.company_id === companyId);
+  const readOnly = !!current?.read_only; // 공유 샘플을 보는 일반 사용자
+  const writable = companies.filter((c) => !c.read_only && !c.deleting); // 옮길 수 있는 곳
 
   if (collapsed) {
     return (
@@ -129,7 +133,7 @@ export function Folders(props: Props) {
   // 끌어다 놓기: 사이드바 어디에 놓아도 지금 고른 폴더로 올라간다
   const dropProps = {
     onDragOver: (e: DragEvent) => {
-      if (!companyId || !e.dataTransfer.types.includes("Files")) return;
+      if (!companyId || readOnly || !e.dataTransfer.types.includes("Files")) return;
       e.preventDefault(); // 이걸 안 하면 브라우저가 PDF를 새 탭으로 열어 버린다
       setDragOver(true);
     },
@@ -183,8 +187,9 @@ export function Folders(props: Props) {
                 {c.name}
                 {working > 0 && <span className="badge working" title="processing">⟳{working}</span>}
                 {(c.documents.failed ?? 0) > 0 && <span className="badge failed" title="failed">!</span>}
+                {c.shared && <span className="badge sample" title="Shared sample: everyone can read it">Sample</span>}
               </button>
-              {c.company_id === companyId && !c.deleting && (
+              {c.company_id === companyId && !c.deleting && !c.read_only && (
                 <div className="menu-wrap" ref={menu === c.company_id ? menuRef : undefined}>
                   <button type="button" className="icon" title="Folder options" aria-label="Folder options"
                           aria-haspopup="menu" aria-expanded={menu === c.company_id}
@@ -195,6 +200,20 @@ export function Folders(props: Props) {
                               onClick={() => { setMenu(null); edit({ kind: "folder", id: c.company_id }, c.name, c.ticker ?? ""); }}>
                         Rename
                       </button>
+                      {isAdmin && (
+                        <button type="button" role="menuitem"
+                                title={c.shared ? "Only you will see this folder" : "Everyone signed in can read it; only you can change it"}
+                                onClick={() => {
+                                  setMenu(null);
+                                  run(async () => {
+                                    await shareCompany(c.company_id, !c.shared);
+                                    onChanged(c.company_id);
+                                    setMessage(c.shared ? `“${c.name}” is private again.` : `“${c.name}” is now a shared sample.`);
+                                  });
+                                }}>
+                          {c.shared ? "Make private" : "Share as sample"}
+                        </button>
+                      )}
                       {docs.every((d) => d.file.startsWith("uploads/")) ? (
                         <button type="button" role="menuitem" className="danger"
                                 onClick={() => { setMenu(null); edit({ kind: "delete-folder", id: c.company_id }); }}>
@@ -249,6 +268,7 @@ export function Folders(props: Props) {
           <h2>Documents</h2>
           {docs.length === 0 && <p className="hint">No documents yet. Upload a 10-K, 10-Q or proxy (DEF 14A) PDF.</p>}
           {current.deleting ? <p className="warn">Deleting this folder…</p> : null}
+          {readOnly && <p className="hint">Shared sample: you can ask questions about it. Create your own folder to upload.</p>}
           <ul className="doc-list">
             {docs.map((d) => {
               const step = STEPS.indexOf(d.status as (typeof STEPS)[number]);
@@ -314,7 +334,7 @@ export function Folders(props: Props) {
                     }}>
                       Move to
                       <select value={text} onChange={(e) => setText(e.target.value)} required>
-                        {companies.filter((c) => c.company_id !== d.company_id && !c.deleting).map((c) => (
+                        {writable.filter((c) => c.company_id !== d.company_id).map((c) => (
                           <option key={c.company_id} value={c.company_id}>{c.name}</option>
                         ))}
                       </select>
@@ -322,7 +342,7 @@ export function Folders(props: Props) {
                     </form>
                   )}
 
-                  {isWorking(d) && canDelete(d) && mine !== "delete-doc" && (
+                  {!readOnly && isWorking(d) && canDelete(d) && mine !== "delete-doc" && (
                     // 처리 중: 지금 단계가 끝나면 멈추고 지운다 (LlamaParse 요청이 이미 나갔다면 그 비용은 나간다)
                     <div className="doc-actions">
                       <button type="button" className="link small danger" onClick={() => edit({ kind: "delete-doc", id: d.doc_id })}>
@@ -336,7 +356,7 @@ export function Folders(props: Props) {
                     </div>
                   )}
 
-                  {!isWorking(d) && (
+                  {!readOnly && !isWorking(d) && (
                     <div className="doc-actions">
                       {mine ? (
                         <button type="button" className="link small" onClick={() => setEditing(null)}>Cancel</button>
@@ -351,10 +371,10 @@ export function Folders(props: Props) {
                           </button>
                           <button type="button" className="link small" onClick={() => edit({ kind: "doc-name", id: d.doc_id }, d.title ?? "")}>Rename</button>
                           <button type="button" className="link small" onClick={() => edit({ kind: "doc-year", id: d.doc_id }, String(d.fiscal_year ?? ""))}>Wrong year?</button>
-                          {canDelete(d) && !movingTo[d.doc_id] && companies.filter((c) => !c.deleting).length > 1 && (
+                          {canDelete(d) && !movingTo[d.doc_id] && writable.some((c) => c.company_id !== d.company_id) && (
                             <button type="button" className="link small"
                                     onClick={() => edit({ kind: "doc-move", id: d.doc_id },
-                                                        companies.find((c) => c.company_id !== d.company_id && !c.deleting)?.company_id ?? "")}>
+                                                        writable.find((c) => c.company_id !== d.company_id)?.company_id ?? "")}>
                               Move…
                             </button>
                           )}
@@ -370,7 +390,7 @@ export function Folders(props: Props) {
             })}
           </ul>
 
-          <label className={`upload${busy ? " disabled" : ""}`}>
+          {!readOnly && <label className={`upload${busy ? " disabled" : ""}`}>
             + Upload a 10-K, 10-Q or proxy PDF
             <span className="small-hint">or drag it here</span>
             <input type="file" accept="application/pdf" disabled={busy} hidden
@@ -379,7 +399,7 @@ export function Folders(props: Props) {
                      e.target.value = ""; // 같은 파일을 다시 골라도 onChange가 오게
                      if (file) upload(file);
                    }} />
-          </label>
+          </label>}
           {needYear && (
             <form className="row" onSubmit={(e) => { e.preventDefault(); upload(needYear, Number(text)); }}>
               <input type="number" placeholder="Fiscal year" min={1990} max={2100} value={text}

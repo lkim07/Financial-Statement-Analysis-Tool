@@ -73,7 +73,10 @@ CREATE TABLE IF NOT EXISTS feedback (       -- 사용자 리포트: 표지 정�
 # 그래서 칸을 추가할 때는 여기에 적는다 (아주 작은 마이그레이션).
 MIGRATIONS = [("documents", "warning", "TEXT"), ("documents", "title", "TEXT"),
               ("companies", "deleting", "INTEGER NOT NULL DEFAULT 0"),  # 문서를 다 지우면 폴더도 지운다
-              ("documents", "replaces", "TEXT")]  # 옮기기: 이 문서가 ready가 되면 지울 옛 문서 (decision 040)
+              ("documents", "replaces", "TEXT"),  # 옮기기: 이 문서가 ready가 되면 지울 옛 문서 (decision 040)
+              # 소유권 (Phase 11-3, docs/design/auth.md). owner_id NULL = 공유 샘플 (모두 읽기, 관리자만 쓰기)
+              ("companies", "owner_id", "INTEGER"), ("answers", "user_id", "INTEGER"),
+              ("feedback", "user_id", "INTEGER")]
 
 UNFINISHED = ("uploaded", "parsing", "chunking", "indexing", "extracting", "deleting")  # 재시작하면 마저 한다
 FEEDBACK_KINDS = ("metadata", "answer", "number", "other")
@@ -107,11 +110,21 @@ def migrate(conn: sqlite3.Connection) -> None:
                 conn.execute(f"ALTER TABLE {table} ADD COLUMN {column} {kind}")
 
 
-def add_company(conn: sqlite3.Connection, company_id: str, name: str, ticker: str | None = None) -> None:
+def add_company(conn: sqlite3.Connection, company_id: str, name: str, ticker: str | None = None,
+                owner_id: int | None = None) -> None:
+    """owner_id: 만든 사용자. None이면 공유 샘플 (시드로 들어오는 기본 제공 회사)."""
     with conn:  # with conn = 트랜잭션: 블록이 끝나면 commit, 예외가 나면 rollback
         # 칸 이름을 적는다: 마이그레이션으로 칸이 늘어도 깨지지 않게 (VALUES만 쓰면 칸 수가 맞아야 한다)
-        conn.execute("INSERT OR IGNORE INTO companies (company_id, name, ticker, created_at) VALUES (?, ?, ?, ?)",
-                     (company_id, name, ticker, now()))
+        conn.execute("INSERT OR IGNORE INTO companies (company_id, name, ticker, owner_id, created_at)"
+                     " VALUES (?, ?, ?, ?, ?)", (company_id, name, ticker, owner_id, now()))
+
+
+def set_owner(conn: sqlite3.Connection, company_id: str, owner_id: int | None) -> None:
+    """None = 공유 샘플로 (관리자의 '샘플로 공유'). 다시 주인을 주면 비공개로 돌아간다."""
+    with conn:
+        cur = conn.execute("UPDATE companies SET owner_id = ? WHERE company_id = ?", (owner_id, company_id))
+    if cur.rowcount == 0:
+        raise KeyError(company_id)
 
 
 def add_document(conn: sqlite3.Connection, doc: dict, status: str = "uploaded") -> tuple[dict, bool]:
@@ -248,13 +261,14 @@ def docs_key(conn: sqlite3.Connection, company_ids: list[str]) -> str:
     return "|".join(f"{r['doc_id']}@{r['updated_at']}" for r in rows)
 
 
-def add_answer(conn: sqlite3.Connection, kind: str, company_ids: list[str], question: str, response: dict) -> int:
+def add_answer(conn: sqlite3.Connection, kind: str, company_ids: list[str], question: str, response: dict,
+               user_id: int | None = None) -> int:
     with conn:
         cur = conn.execute(
-            "INSERT INTO answers (kind, company_ids, question, status, response, docs_key, created_at)"
-            " VALUES (?, ?, ?, ?, ?, ?, ?)",
+            "INSERT INTO answers (kind, company_ids, question, status, response, docs_key, user_id, created_at)"
+            " VALUES (?, ?, ?, ?, ?, ?, ?, ?)",
             (kind, json.dumps(sorted(company_ids)), question, response.get("status", ""),
-             json.dumps(response, default=str), docs_key(conn, company_ids), now()))
+             json.dumps(response, default=str), docs_key(conn, company_ids), user_id, now()))
     return cur.lastrowid
 
 
@@ -268,10 +282,16 @@ def _answer_row(conn: sqlite3.Connection, row: sqlite3.Row, with_response: bool)
     return out
 
 
-def list_answers(conn: sqlite3.Connection, kind: str, company_id: str | None = None, limit: int = 20) -> list[dict]:
-    """최근 것부터. ask는 그 폴더의 답만. compare는 전부 (어느 회사들을 비교했는지는 company_ids에)."""
+def list_answers(conn: sqlite3.Connection, kind: str, company_id: str | None = None, limit: int = 20,
+                 user_id: int | None = None) -> list[dict]:
+    """최근 것부터. ask는 그 폴더의 답만. compare는 전부 (어느 회사들을 비교했는지는 company_ids에).
+
+    user_id를 주면 그 사람의 답만 (API는 항상 준다: 남의 질문 기록은 보이지 않는다)."""
     sql = "SELECT * FROM answers WHERE kind = ?"
     args: list = [kind]
+    if user_id is not None:
+        sql += " AND user_id = ?"
+        args.append(user_id)
     if company_id:
         sql += " AND id IN (SELECT a.id FROM answers a, json_each(a.company_ids) j WHERE j.value = ?)"
         args.append(company_id)
@@ -279,8 +299,12 @@ def list_answers(conn: sqlite3.Connection, kind: str, company_id: str | None = N
     return [_answer_row(conn, r, with_response=False) for r in rows]
 
 
-def get_answer(conn: sqlite3.Connection, answer_id: int) -> dict | None:
-    row = conn.execute("SELECT * FROM answers WHERE id = ?", (answer_id,)).fetchone()
+def get_answer(conn: sqlite3.Connection, answer_id: int, user_id: int | None = None) -> dict | None:
+    sql, args = "SELECT * FROM answers WHERE id = ?", [answer_id]
+    if user_id is not None:  # 남의 답 id를 넣어도 없는 것과 같다 (404)
+        sql += " AND user_id = ?"
+        args.append(user_id)
+    row = conn.execute(sql, args).fetchone()
     return _answer_row(conn, row, with_response=True) if row else None
 
 
@@ -292,12 +316,12 @@ def unfinished(conn: sqlite3.Connection) -> list[str]:
 
 
 def add_feedback(conn: sqlite3.Connection, kind: str, message: str, doc_id: str | None = None,
-                 context: dict | None = None) -> int:
+                 context: dict | None = None, user_id: int | None = None) -> int:
     if kind not in FEEDBACK_KINDS:
         raise ValueError(f"unknown feedback kind '{kind}'")
     with conn:
-        cur = conn.execute("INSERT INTO feedback (doc_id, kind, message, context, created_at) VALUES (?, ?, ?, ?, ?)",
-                           (doc_id, kind, message, json.dumps(context or {}), now()))
+        cur = conn.execute("INSERT INTO feedback (doc_id, kind, message, context, user_id, created_at)"
+                           " VALUES (?, ?, ?, ?, ?, ?)", (doc_id, kind, message, json.dumps(context or {}), user_id, now()))
     return cur.lastrowid
 
 

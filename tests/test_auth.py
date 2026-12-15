@@ -159,3 +159,14 @@ def test_dependency_override_skips_sign_in(client):
         assert client.post("/private").json() == {"hello": "test@example.com"}
     finally:
         client.app.dependency_overrides.clear()
+
+def test_adopt_answers_gives_old_history_to_one_user(conn):
+    """로그인을 붙이기 전의 답변 기록(user_id 없음)을 관리자에게 (Phase 11-3)."""
+    uid = accounts.create_user(conn, "admin@example.com", PW, is_admin=True)
+    store.add_company(conn, "vlo", "Valero")
+    old = store.add_answer(conn, "ask", ["vlo"], "before sign-in", {"status": "answered"})
+    new = store.add_answer(conn, "ask", ["vlo"], "someone else", {"status": "answered"}, user_id=uid + 1)
+    assert accounts.adopt_answers(conn, uid) == 1
+    assert [a["id"] for a in store.list_answers(conn, "ask", user_id=uid)] == [old]
+    assert accounts.adopt_answers(conn, uid) == 0  # 두 번 돌려도 같다
+    assert store.get_answer(conn, new, user_id=uid) is None  # 남의 기록은 건드리지 않는다

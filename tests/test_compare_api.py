@@ -2,6 +2,7 @@
 
 import json
 import sys
+from contextlib import closing
 from pathlib import Path
 from types import SimpleNamespace
 
@@ -12,7 +13,9 @@ from fastapi.testclient import TestClient
 ROOT = Path(__file__).resolve().parents[1]
 sys.path[:0] = [str(ROOT / "backend" / "api"), str(ROOT / "backend" / "ingest")]
 
+import auth_api  # noqa: E402
 import compare  # noqa: E402
+import store  # noqa: E402
 
 REGISTRY = [
     {"doc_id": "vlo-10k-fy2025", "company_id": "vlo", "doc_type": "10-K", "fiscal_year": 2025},
@@ -58,7 +61,8 @@ def client():
     seen = {}
     compare.STATE.update({
         "deps": deps, "run_agent": fake_agent,
-        "save": lambda kind, ids, question, out: seen.setdefault("saved", (kind, ids, question, out["status"])) and 42,
+        "save": lambda kind, ids, question, out, user_id: seen.setdefault("saved", (kind, ids, question, out["status"],
+                                                                                   user_id)) and 42,
         "context": lambda d, ids: seen.setdefault("ids", ids),
         "chunk_view": lambda row, text, d: {"kind": "chunk", "doc_id": row["doc_id"], "label": "FY2025 10-K p77",
                                             "page": row["page"], "heading": row["heading"], "highlights": [],
@@ -66,6 +70,11 @@ def client():
     })
     app = FastAPI()
     app.include_router(compare.router)
+    # 회사 권한은 check_companies가 store로 확인한다: 테스트 DB에 공유 샘플로 넣어 둔다
+    with closing(store.connect()) as conn:
+        for cid in ("vlo", "lrcx"):
+            store.add_company(conn, cid, cid)
+    app.dependency_overrides[auth_api.current_user] = lambda: {"id": 1, "is_admin": False}
     c = TestClient(app)
     c.seen, c.milvus = seen, milvus
     return c
@@ -85,7 +94,7 @@ def test_stream_sends_progress_then_one_answer(client):
     assert "results" not in answer  # 도구 결과 원문은 보내지 않는다
     assert answer["unavailable"] == ["Marathon Petroleum"]
     # 보낸 답을 서버가 저장하고 그 id를 같이 보낸다 (Phase 10-7)
-    assert client.seen["saved"] == ("compare", ["vlo"], "Compare Valero and Marathon", "partial")
+    assert client.seen["saved"] == ("compare", ["vlo"], "Compare Valero and Marathon", "partial", 1)
     assert answer["answer_id"] == 42
 
 

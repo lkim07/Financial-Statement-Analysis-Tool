@@ -302,5 +302,11 @@ def unlock(conn, email: str) -> int:
         return conn.execute("DELETE FROM login_failures WHERE email = ?", (normalize_email(email),)).rowcount
 
 
+def adopt_answers(conn, user_id: int) -> int:
+    """주인 없는 답변 기록(로그인을 붙이기 전의 기록)을 이 사용자의 것으로 (Phase 11-3, 결정: 관리자 소유)."""
+    with conn:
+        return conn.execute("UPDATE answers SET user_id = ? WHERE user_id IS NULL", (user_id,)).rowcount
+
+
 def temporary_password() -> str:
     return secrets.token_urlsafe(12)  # 16글자

@@ -1,10 +1,13 @@
 """Company folders, PDF upload, processing status, corrections and feedback (Phase 9-2, decision 034).
 
+Every endpoint needs a signed-in user and checks folder access through access.py (Phase 11-3).
+
     GET   /companies                          folders, with document counts by status
     POST  /companies                          make a folder {company_id, name, ticker?}
     GET   /companies/{id}/documents           every document in the folder, any status
     POST  /companies/{id}/documents           upload a 10-K PDF -> 202 (processing) or 200 (already there)
     PATCH /companies/{id}                     rename a folder (the id stays)
+    POST  /companies/{id}/share               admin: share a folder as a read-only sample, or take it back
     DELETE /companies/{id}                    delete a folder and the documents in it
     GET   /documents/{doc_id}                 status, error, warning
     PATCH /documents/{doc_id}                 rename (title only), or fix what the cover page detection got
@@ -22,12 +25,14 @@ import tempfile
 from contextlib import closing
 from pathlib import Path
 
-from fastapi import APIRouter, File, Form, HTTPException, UploadFile
+from fastapi import APIRouter, Depends, File, Form, HTTPException, UploadFile
 from fastapi.responses import JSONResponse
 from pydantic import BaseModel, Field
 
 import storage
 import store
+from access import company_for, describe, document_for, readable_company_ids
+from auth_api import current_user
 from detect import cover_text, detect_cover, fiscal_year_of, same_company
 
 from paths import DATA  # noqa: E402 - 경로는 한 곳에서 (Phase 11-2)
@@ -58,27 +63,52 @@ def worker():
 # --- 회사 폴더 ---------------------------------------------------------------------------
 
 class CompanyIn(BaseModel):
-    company_id: str = Field(pattern=COMPANY_ID.pattern)
+    company_id: str = Field(pattern=COMPANY_ID.pattern)  # 사용자가 고른 짧은 이름. 서버가 'u{사용자}-'를 붙인다
     name: str = Field(min_length=2, max_length=100)
     ticker: str | None = Field(default=None, max_length=10)
 
 
 @router.get("/companies")
-def list_companies():
+def list_companies(user: dict = Depends(current_user)):
+    """공유 샘플 + 내 폴더. 화면은 read_only로 업로드, 이름 바꾸기, 지우기 버튼을 감춘다."""
     with db() as conn:
         counts = {}
         for r in conn.execute("SELECT company_id, status, COUNT(*) n FROM documents GROUP BY company_id, status"):
             counts.setdefault(r["company_id"], {})[r["status"]] = r["n"]
-        return [{**c, "documents": counts.get(c["company_id"], {})} for c in store.list_companies(conn)]
+        mine = readable_company_ids(conn, user)
+        return [{**describe(c, user), "documents": counts.get(c["company_id"], {})}
+                for c in store.list_companies(conn) if c["company_id"] in mine]
 
 
 @router.post("/companies", status_code=201)
-def create_company(body: CompanyIn):
+def create_company(body: CompanyIn, user: dict = Depends(current_user)):
+    """새 폴더는 만든 사람의 비공개 폴더다. id 앞에 'u{사용자}-'를 붙인다: 두 사람이 모두 'lrcx'를 원해도 겹치지 않는다
+    (company_id는 doc_id, 청크 id, 검색 필터, 파일 경로에 들어가는 열쇠라 사람마다 달라야 한다)."""
+    company_id = f"u{user['id']}-{body.company_id}"
+    if not COMPANY_ID.match(company_id):
+        raise HTTPException(422, "folder id is too long")
     with db() as conn:
-        if store.get_company(conn, body.company_id):
-            raise HTTPException(409, f"folder '{body.company_id}' already exists")
-        store.add_company(conn, body.company_id, body.name, body.ticker)
-        return store.get_company(conn, body.company_id)
+        if store.get_company(conn, company_id):
+            raise HTTPException(409, f"you already have a folder '{body.company_id}'")
+        store.add_company(conn, company_id, body.name, body.ticker, owner_id=user["id"])
+        return describe(store.get_company(conn, company_id), user)
+
+
+class ShareIn(BaseModel):
+    shared: bool
+
+
+@router.post("/companies/{company_id}/share")
+def share_company(company_id: str, body: ShareIn, user: dict = Depends(current_user)):
+    """관리자만: 내 폴더를 공유 샘플로 (모두가 읽기만), 또는 공유 샘플을 다시 내 비공개 폴더로."""
+    if not user.get("is_admin"):
+        raise HTTPException(403, "only the admin can share sample folders")
+    with db() as conn:
+        company_for(conn, user, company_id, write=True)  # 남의 비공개 폴더는 관리자에게도 없는 폴더다
+        store.set_owner(conn, company_id, None if body.shared else user["id"])
+        company = store.get_company(conn, company_id)
+    changed()
+    return describe(company, user)
 
 
 class CompanyRename(BaseModel):
@@ -87,14 +117,12 @@ class CompanyRename(BaseModel):
 
 
 @router.patch("/companies/{company_id}")
-def rename_company(company_id: str, body: CompanyRename):
+def rename_company(company_id: str, body: CompanyRename, user: dict = Depends(current_user)):
     """이름만 바뀐다. company_id(폴더 열쇠)는 모든 청크와 필터에 들어 있어서 그대로 둔다."""
     with db() as conn:
-        try:
-            store.rename_company(conn, company_id, body.name.strip(), (body.ticker or "").strip().upper() or None)
-        except KeyError as e:
-            raise HTTPException(404, f"unknown folder: {company_id}") from e
-        return store.get_company(conn, company_id)
+        company_for(conn, user, company_id, write=True)
+        store.rename_company(conn, company_id, body.name.strip(), (body.ticker or "").strip().upper() or None)
+        return describe(store.get_company(conn, company_id), user)
 
 
 def request_delete(conn, doc: dict) -> None:
@@ -113,11 +141,10 @@ def changed() -> None:
 
 
 @router.delete("/companies/{company_id}", status_code=202)
-def delete_company(company_id: str):
+def delete_company(company_id: str, user: dict = Depends(current_user)):
     """빈 폴더는 바로, 문서가 있으면 문서를 모두 지운 뒤 워커가 폴더까지 지운다."""
     with db() as conn:
-        if not store.get_company(conn, company_id):
-            raise HTTPException(404, f"unknown folder: {company_id}")
+        company_for(conn, user, company_id, write=True)
         docs = store.list_documents(conn, company_id=company_id, status=None)
         if not docs:
             store.delete_company(conn, company_id)
@@ -132,10 +159,9 @@ def delete_company(company_id: str):
 
 
 @router.get("/companies/{company_id}/documents")
-def company_documents(company_id: str):
+def company_documents(company_id: str, user: dict = Depends(current_user)):
     with db() as conn:
-        if not store.get_company(conn, company_id):
-            raise HTTPException(404, f"unknown folder: {company_id}")
+        company_for(conn, user, company_id)
         return store.list_documents(conn, company_id=company_id, status=None)
 
 
@@ -177,12 +203,11 @@ def read_cover(path: Path) -> dict:
 @router.post("/companies/{company_id}/documents", status_code=202)
 def upload_document(company_id: str, file: UploadFile = File(...),
                     fiscal_year: int | None = Form(default=None, ge=1990, le=2100),
-                    period_end: str | None = Form(default=None, pattern=r"^\d{4}-\d{2}-\d{2}$")):
+                    period_end: str | None = Form(default=None, pattern=r"^\d{4}-\d{2}-\d{2}$"),
+                    user: dict = Depends(current_user)):
     """표지에서 회사·문서 종류·회계연도를 읽는다. 폼으로 보낸 값이 있으면 그 값을 쓴다 (읽기 실패 대비)."""
     with db() as conn:
-        company = store.get_company(conn, company_id)
-    if not company:
-        raise HTTPException(404, f"unknown folder: {company_id}")
+        company = company_for(conn, user, company_id, write=True)  # 파일을 받기 전에: 남의 폴더면 읽지도 않는다
     if company.get("deleting"):
         raise HTTPException(409, "this folder is being deleted")
 
@@ -257,17 +282,10 @@ def fiscal_year_end(conn, company_id: str) -> str | None:
 
 # --- 상태, 수정, 다시 처리 ---------------------------------------------------------------
 
-def get_or_404(conn, doc_id: str) -> dict:
-    doc = store.get_document(conn, doc_id)
-    if not doc:
-        raise HTTPException(404, f"unknown document: {doc_id}")
-    return doc
-
-
 @router.get("/documents/{doc_id}")
-def document_status(doc_id: str):
+def document_status(doc_id: str, user: dict = Depends(current_user)):
     with db() as conn:
-        return get_or_404(conn, doc_id)
+        return document_for(conn, user, doc_id)
 
 
 class MetadataIn(BaseModel):
@@ -278,32 +296,32 @@ class MetadataIn(BaseModel):
 
 
 @router.patch("/documents/{doc_id}")
-def correct_metadata(doc_id: str, body: MetadataIn):
+def correct_metadata(doc_id: str, body: MetadataIn, user: dict = Depends(current_user)):
     """이름 바꾸기: 바로 끝난다. 표지 읽기가 틀렸을 때(연도, 기간): 고친 기록을 피드백으로 남기고 다시 처리한다."""
     changes = body.model_dump(exclude_none=True, exclude={"note", "title"})
     if body.title is not None:
         with db() as conn:
-            get_or_404(conn, doc_id)
+            document_for(conn, user, doc_id, write=True)
             store.rename_document(conn, doc_id, body.title.strip())
             if not changes:
                 return store.get_document(conn, doc_id)
     if not changes:
         raise HTTPException(400, "nothing to change")
     with db() as conn:
-        doc = get_or_404(conn, doc_id)
+        doc = document_for(conn, user, doc_id, write=True)
         if doc["status"] not in ("ready", "failed"):
             raise HTTPException(409, f"document is still processing ({doc['status']})")
         before = {k: doc[k] for k in changes}
         store.update_metadata(conn, doc_id, **changes)
         store.add_feedback(conn, "metadata", body.note or "cover page detection corrected", doc_id,
-                           {"before": before, "after": changes})
+                           {"before": before, "after": changes}, user_id=user["id"])
         store.set_status(conn, doc_id, "uploaded", warning=doc["warning"])
     worker().submit(doc_id)  # 라벨('FY2025 10-K')이 청크에 들어 있어서 다시 처리한다. 파싱은 캐시에서 온다
     return JSONResponse({"doc_id": doc_id, "status": "uploaded", "changed": changes}, status_code=202)
 
 
 @router.delete("/documents/{doc_id}", status_code=202)
-def delete_document(doc_id: str):
+def delete_document(doc_id: str, user: dict = Depends(current_user)):
     """올린 문서와 그 문서로 만든 것을 모두 지운다. 처리 중이면 취소다: 워커가 지금 단계를 마치고 멈춘다.
 
     API가 직접 지우지 않는 이유: 처리 중인 워커가 방금 지운 청크를 다시 넣을 수 있고, 지우다가 실패하면
@@ -311,15 +329,15 @@ def delete_document(doc_id: str):
     Milvus와 파일을 만지는 곳을 워커 하나로 모으면 둘 다 생기지 않는다 (decision 040).
     """
     with db() as conn:
-        request_delete(conn, get_or_404(conn, doc_id))
+        request_delete(conn, document_for(conn, user, doc_id, write=True))
     changed()
     return {"doc_id": doc_id, "status": "deleting"}
 
 
 @router.post("/documents/{doc_id}/retry", status_code=202)
-def retry(doc_id: str):
+def retry(doc_id: str, user: dict = Depends(current_user)):
     with db() as conn:
-        doc = get_or_404(conn, doc_id)
+        doc = document_for(conn, user, doc_id, write=True)
         if doc["status"] not in ("failed", "ready"):  # ready도 허용: 추출 규칙을 고친 뒤 다시 돌릴 때
             raise HTTPException(409, f"document is still processing ({doc['status']})")
         store.set_status(conn, doc_id, "uploaded", warning=doc["warning"])
@@ -332,7 +350,7 @@ class MoveIn(BaseModel):
 
 
 @router.post("/documents/{doc_id}/move", status_code=202)
-def move_document(doc_id: str, body: MoveIn):
+def move_document(doc_id: str, body: MoveIn, user: dict = Depends(current_user)):
     """잘못된 폴더에 올린 문서를 옮긴다 = 새 폴더에 새 문서로 만들어 처리하고, ready가 되면 옛 문서를 지운다.
 
     순서가 중요하다: 새 폴더에서 처리가 실패하면 옛 문서가 그대로 남아 있어야 한다. 그래서 옛 문서는
@@ -344,10 +362,8 @@ def move_document(doc_id: str, body: MoveIn):
     """
     target = body.company_id
     with db() as conn:
-        doc = get_or_404(conn, doc_id)
-        company = store.get_company(conn, target)
-        if not company:
-            raise HTTPException(404, f"unknown folder: {target}")
+        doc = document_for(conn, user, doc_id, write=True)
+        company = company_for(conn, user, target, write=True)  # 옮길 곳도 내가 쓸 수 있는 폴더여야 한다
         if target == doc["company_id"]:
             raise HTTPException(400, "the document is already in this folder")
         if doc["status"] not in ("ready", "failed"):
@@ -382,7 +398,7 @@ def move_document(doc_id: str, body: MoveIn):
                              f"'{cover['company_name']}', but this folder is '{company['name']}'")
         # 어느 폴더에 잘못 올리는지 모아 두면 나중에 표지로 폴더를 추천할 수 있다
         store.add_feedback(conn, "metadata", "document moved to another folder", new_id,
-                           {"from": doc["company_id"], "to": target, "old_doc_id": doc_id})
+                           {"from": doc["company_id"], "to": target, "old_doc_id": doc_id}, user_id=user["id"])
 
     worker().submit(new_id)  # 옛 문서는 이 문서가 ready가 될 때 워커가 지운다
     changed()
@@ -399,8 +415,8 @@ class FeedbackIn(BaseModel):
 
 
 @router.post("/feedback", status_code=201)
-def post_feedback(body: FeedbackIn):
+def post_feedback(body: FeedbackIn, user: dict = Depends(current_user)):
     with db() as conn:
         if body.doc_id:
-            get_or_404(conn, body.doc_id)
-        return {"id": store.add_feedback(conn, body.kind, body.message, body.doc_id, body.context)}
+            document_for(conn, user, body.doc_id)
+        return {"id": store.add_feedback(conn, body.kind, body.message, body.doc_id, body.context, user_id=user["id"])}

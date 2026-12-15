@@ -13,17 +13,19 @@
 
 import os
 import sys
-from contextlib import asynccontextmanager
+from contextlib import asynccontextmanager, closing
 from pathlib import Path
 
-from fastapi import FastAPI, HTTPException
+from fastapi import Depends, FastAPI, HTTPException
 from fastapi.middleware.cors import CORSMiddleware
 from fastapi.responses import FileResponse, RedirectResponse
 from pydantic import BaseModel, Field
 
 ROOT = Path(__file__).resolve().parents[1]
 sys.path[:0] = [str(Path(__file__).resolve().parent), str(ROOT / "rag"), str(ROOT / "ingest"), str(ROOT / "numbers")]
+import access  # noqa: E402
 import auth_api  # noqa: E402
+from auth_api import current_user  # noqa: E402
 import uploads  # noqa: E402
 import compare  # noqa: E402
 import history  # noqa: E402
@@ -118,7 +120,7 @@ async def lifespan(app: FastAPI):
 
 
 app = FastAPI(title="Evidence-Based Financial Report Analyst", lifespan=lifespan)
-auth_api.install(app)  # 로그인 API와 Origin 검사 (Phase 11-3). 엔드포인트 보호는 3단계에서
+auth_api.install(app)  # 로그인 API와 Origin 검사 (Phase 11-3). /health와 화면 파일 말고는 모두 로그인이 필요하다
 app.include_router(uploads.router)
 app.include_router(compare.router)
 app.include_router(history.router)
@@ -140,30 +142,42 @@ def health():
     return {"status": "ok", "collection": deps.collection, "documents": len(deps.registry)}
 
 
+def readable(user: dict) -> set[str]:
+    import store
+    with closing(store.connect()) as conn:
+        return access.readable_company_ids(conn, user)
+
+
+def ready_doc(doc_id: str, user: dict) -> dict:
+    """질문에 쓸 수 있는(ready) 문서 중, 이 사용자가 볼 수 있는 것. 남의 문서는 없는 문서와 같다 (404)."""
+    doc = next((d for d in STATE["deps"].registry if d["doc_id"] == doc_id), None)
+    if doc is None or doc.get("company_id") not in readable(user):
+        raise HTTPException(404, f"unknown document: {doc_id}")
+    return doc
+
+
 @app.get("/docs/list")
-def list_docs():
+def list_docs(user: dict = Depends(current_user)):
     from registry import doc_label
+    mine = readable(user)
     return [{"doc_id": d["doc_id"], "label": doc_label(d), "doc_type": d["doc_type"],
-             "fiscal_year": d["fiscal_year"], "company_id": d.get("company_id")} for d in STATE["deps"].registry]
+             "fiscal_year": d["fiscal_year"], "company_id": d.get("company_id")}
+            for d in STATE["deps"].registry if d.get("company_id") in mine]
 
 
 @app.get("/docs/{doc_id}/pdf")
-def get_pdf(doc_id: str):
+def get_pdf(doc_id: str, user: dict = Depends(current_user)):
     import storage
     from registry import pdf_path
-    doc = next((d for d in STATE["deps"].registry if d["doc_id"] == doc_id), None)
-    if doc is None:
-        raise HTTPException(404, f"unknown document: {doc_id}")
+    doc = ready_doc(doc_id, user)
     if url := storage.url(doc["file"]):  # S3: 브라우저가 저장소에서 바로 받는다 (서버를 거치지 않는다)
         return RedirectResponse(url)
     return FileResponse(pdf_path(doc), media_type="application/pdf")
 
 
 @app.get("/reports/{doc_id}/summary")
-def get_summary(doc_id: str):
-    doc = next((d for d in STATE["deps"].registry if d["doc_id"] == doc_id), None)
-    if doc is None:
-        raise HTTPException(404, f"unknown document: {doc_id}")
+def get_summary(doc_id: str, user: dict = Depends(current_user)):
+    doc = ready_doc(doc_id, user)
     if doc["doc_type"] != "10-K":
         raise HTTPException(400, "summaries need financial statements (10-K only)")
     try:
@@ -173,8 +187,10 @@ def get_summary(doc_id: str):
 
 
 @app.post("/ask")
-def post_ask(req: AskRequest):
+def post_ask(req: AskRequest, user: dict = Depends(current_user)):
     # 동기 함수(def)로 둔다: FastAPI가 스레드에서 돌려서, LLM을 기다리는 동안 서버가 멈추지 않는다
+    if req.company_id not in readable(user):
+        raise HTTPException(404, f"unknown folder: {req.company_id}")
     try:
         result = ask(req.question, STATE["deps"], k=req.k, route=req.route, decompose=req.decompose,
                      company=req.company_id)
@@ -183,7 +199,7 @@ def post_ask(req: AskRequest):
 
     except LookupError as e:
         raise HTTPException(404, str(e)) from e
-    result["answer_id"] = history.save("ask", [req.company_id], req.question, result)
+    result["answer_id"] = history.save("ask", [req.company_id], req.question, result, user_id=user["id"])
     return result
 
 # 빌드된 화면을 같은 서버가 준다 (Phase 11-1). API 경로가 먼저 등록돼 있어서 /ask 등은 가리지 않는다
