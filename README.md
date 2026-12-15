@@ -4,8 +4,7 @@ Ask questions about SEC filings (10-K, 10-Q, proxy statements) and get answers w
 cites the page it came from**, with the evidence highlighted in the PDF. The focus is the question that
 number-reading tools answer poorly: **why did profit change?**
 
-> **Status (December 2026):** runs locally and in Docker. AWS deployment and an invite-only closed
-> beta are in progress ([roadmap](#roadmap)).
+> **Status (December 2026):** runs locally and in Docker. AWS deployment is in progress ([roadmap](#roadmap)).
 
 ![Click a citation: the PDF opens at that page with the evidence highlighted](docs/images/ask-citation.gif)
 
@@ -122,9 +121,10 @@ is planned before these numbers are final ([backlog](docs/backlog.md)).
 - **Tests never touch real data.** The test session redirects the data folder before any module loads,
   and a test asserts it. (A bug here once wrote test rows into the real database; the fix is described
   in the commit history.)
-- **Authentication (in progress):** invite-only sign-up, argon2id password hashes, server-side sessions
-  in an HttpOnly / Secure / SameSite cookie, Origin checks on writes, login throttling.
-  Design: [`docs/design/auth.md`](docs/design/auth.md).
+- **Accounts and access:** invite-only sign-up, argon2id password hashes, server-side sessions in an
+  HttpOnly / Secure / SameSite cookie, Origin checks on writes, login throttling. Every endpoint goes
+  through one access check (other users' folders answer 404, tested request by request), and free-plan
+  quotas are checked before any paid API call. Design: [`docs/design/auth.md`](docs/design/auth.md).
 - **54 recorded design decisions** with context, alternatives and consequences:
   [`docs/decisions.md`](docs/decisions.md).
 - **268 automated tests** (pytest), runnable without OpenAI, Milvus or the embedding model.
@@ -193,7 +193,7 @@ A hosted demo will replace this step once the AWS deployment is live.
 - [x] Company folders, uploads, three companies with different statement layouts (Phase 9)
 - [x] Comparison agent, 10-Q / TTM, answer history (Phase 10)
 - [x] Docker image, configurable paths, storage interface (Phase 11)
-- [ ] Closed beta: sign-in (done), private folders and quotas (in progress)
+- [x] Closed beta accounts: invite-only sign-in, private folders, shared samples, quotas, account settings
 - [ ] AWS deployment: EC2 (Graviton) + S3, HTTPS, CI/CD, budget alarms, backups
 - [ ] Held-out evaluation set; cash-flow bridge
 
