@@ -5,11 +5,9 @@ docs/decisions.md when it is decided, and delete it here when it is done.
 
 ## Before the first public deployment (Phase 11)
 
-- **Backups.** All state is in `data/` (two SQLite files, Milvus Lite, PDFs, parse cache). Losing it
-  means paying LlamaParse again. Decide EBS snapshots and/or a copy to S3 before 11-4.
-- **Upstream errors look like bugs.** An expired OpenAI key surfaced as "500 Internal Server Error".
-  Map OpenAI / LlamaParse failures to a clear message (and 502/503), and check the keys at startup.
-  Pulled forward from 11-6 to before 11-4.
+- **Backups on the server (11-4).** `backend/scripts/backup.py` and `restore.py` exist and are tested
+  (decision 056). Still to do on AWS: run the backup nightly (systemd timer or cron), copy archives to S3
+  with 30-day retention, and daily EBS snapshots (Data Lifecycle Manager). Do one real restore drill.
 - **Separate API keys per environment.** Local and server keys, so one can be rotated or revoked
   alone.
 - **Prompt injection in uploaded PDFs.** A user's PDF can contain text that tries to steer the LLM.
@@ -21,7 +19,6 @@ docs/decisions.md when it is decided, and delete it here when it is done.
 - **Start from an empty data folder.** `data/sources.json` seeds the AMAT filings as `ready`, so a fresh
   clone stops at startup ("collection has no chunks"). Either seed only when the processed data exists,
   or start empty and let the user upload. Needed so a reviewer can run the README steps.
-- Screenshots or a short GIF in the README (citation click -> highlighted PDF; compare timeline).
 
 ## Accounts (after the closed beta)
 

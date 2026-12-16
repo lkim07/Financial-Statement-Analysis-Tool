@@ -6,6 +6,23 @@ Only choices with real alternatives are recorded here.
 
 ---
 
+## 056. Backups: consistent SQLite snapshots, Milvus rebuilt instead of copied (Phase 11)
+
+**Context.** All state is in data/ on one server (decision 050). Losing app.db loses accounts and history;
+losing PDFs or the parse cache costs uploads and LlamaParse credits.
+
+**Decision.** backend/scripts/backup.py writes one tar.gz: SQLite files through the online backup API
+(consistent while the app writes), PDFs, parse cache, chunks, learned label map. Milvus Lite is left out:
+a byte copy of a file the server is writing can be broken, and it is rebuilt for free from the chunks.
+restore.py unpacks into an empty folder only, refuses unsafe paths, and rebuilds the index.
+Archives are named by UTC time, written under a temporary name first, and pruned to the newest 30.
+On AWS (11-4): nightly run, copy to S3 with 30-day retention, daily EBS snapshots.
+
+**Consequences.** A restore takes minutes of local embedding instead of a file copy, but every backup is
+restorable by construction, and tests run backup -> restore -> rebuild.
+
+---
+
 ## 055. Off-topic gate before any LLM call, threshold set by measurement (Phase 11-3)
 
 **Context.** The question box could be used as a free general-purpose chatbot (code, essays). Off-topic
