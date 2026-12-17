@@ -26,6 +26,22 @@ docs/decisions.md when it is decided, and delete it here when it is done.
   webhooks); until then the admin sets plans with `admin.py set-plan`. Settings shows the plan.
 - **Admin screen.** Invites, plans, disabling users and unlocking sign-ins are CLI-only; an admin page
   in Settings would remove the need for server access.
+- **Account emails.** Welcome email on sign-up, a notice when the plan changes, and password reset by
+  email (open beta). Needs a sending service (AWS SES: leave the sandbox first) and our own domain
+  with SPF/DKIM records, so it follows the domain and HTTPS setup in 11-4.
+
+### Sign in with Google / GitHub (after 11-4, needs the real domain)
+- Uses the existing `identities` table (provider = google | github, subject = provider user id).
+- Closed beta: OAuth signup still requires an invite code. Plans stay manual (`set-plan unlimited`).
+- Auto-link to an existing account by email only when BOTH emails are verified:
+  - Google: trust `email_verified`.
+  - GitHub: use only a primary email marked `verified` (from the `/user/emails` API).
+  - Password accounts are unverified until email verification exists (needs SES, see account emails).
+- If the email matches an unverified password account: refuse auto-link and tell the user to log in
+  with the password and connect Google/GitHub from Settings (linking while logged in is safe).
+  Reason: prevents pre-account takeover (attacker pre-registers a victim's email with a password).
+- Add `users.email_verified` (default 0) when building this.
+- Callback URLs: https://citedfinance.com/auth/{google,github}/callback. Google needs a privacy policy page.
 
 ## Evaluation (before Phase 12)
 
@@ -51,3 +67,13 @@ docs/decisions.md when it is decided, and delete it here when it is done.
   file placed in the wrong folder fails at import (happened in 11-3). Turning `backend/` into a real
   package with absolute imports would fix it; it touches every file, so do it in a quiet moment,
   not mid-phase.
+
+## Market overview (Phase 12 candidate)
+- Preloaded operating-margin history for the current top-20 S&P 500 companies by market cap.
+- Source: SEC XBRL `companyfacts` API (free, structured). Coverage ~2009+, so 10–15 years, not 20.
+- Each data point links to its source filing via the accession number (keeps the evidence-first rule).
+- Banks/insurers have no operating margin: show "n/a" or a sector-appropriate metric.
+- Tag differences across companies need a mapping, like `label_map`.
+- Stock price: no dual-axis chart. Use stacked small multiples with a shared year axis, or index both to 100.
+  Check the data license before showing prices in a public app; v1 ships margins only.
+- Label clearly as "top 20 by current market cap" (the list changes over time).
