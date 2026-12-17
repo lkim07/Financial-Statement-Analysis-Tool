@@ -1,0 +1,4 @@
+# 셸 스크립트와 서버 설정은 항상 LF: Windows에서 커밋해도 리눅스 서버에서 깨지지 않게
+*.sh text eol=lf
+Caddyfile text eol=lf
+*.yaml text eol=lf

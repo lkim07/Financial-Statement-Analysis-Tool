@@ -1,0 +1,18 @@
+# Caddy: HTTPS 인증서를 자동으로 받고, 들어온 요청을 앱(app:8000)에 넘긴다 (Phase 11-4)
+# 인증서는 caddy_data 볼륨에 저장된다: 지우면 다시 발급받아야 하고, 너무 자주 받으면 발급 한도에 걸린다
+
+citedfinance.com {
+	encode zstd gzip
+
+	# 앱의 업로드 한도(50 MB)보다 조금 크게: 넘는 파일은 앱이 친절한 메시지로 거절한다
+	request_body {
+		max_size 55MB
+	}
+
+	# Host 헤더는 그대로 넘어간다: 앱의 Origin 검사(같은 사이트인지)가 그대로 동작한다
+	reverse_proxy app:8000
+}
+
+www.citedfinance.com {
+	redir https://citedfinance.com{uri} permanent
+}

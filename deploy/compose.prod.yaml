@@ -1,0 +1,32 @@
+# 서버에서 실행 (Phase 11-4). 서버의 /opt/citedfinance 에 이 파일, Caddyfile, .env, data/ 가 있다
+#   sudo docker compose -f compose.prod.yaml up -d
+# 로컬 개발용은 저장소 루트의 compose.yaml (이미지를 직접 빌드한다)
+services:
+  app:
+    image: ghcr.io/lkim07/citedfinance:${TAG:-latest}   # 빌드하지 않고 GHCR에서 받는다
+    env_file: .env              # fetch-env.sh가 Parameter Store에서 만든다
+    environment:
+      COOKIE_SECURE: "1"        # HTTPS에서만 쿠키를 보낸다
+      ALLOWED_ORIGINS: ""       # 화면과 API가 같은 주소: 다른 출처는 허용하지 않는다
+    volumes:
+      - ./data:/app/data
+    expose:
+      - "8000"                  # 서버 밖으로는 열지 않는다: Caddy만 이 포트에 닿는다
+    restart: unless-stopped
+
+  caddy:
+    image: caddy:2
+    ports:
+      - "80:80"                 # 인증서 발급 확인, http -> https 이동
+      - "443:443"
+    volumes:
+      - ./Caddyfile:/etc/caddy/Caddyfile:ro
+      - caddy_data:/data        # 인증서
+      - caddy_config:/config
+    depends_on:
+      - app
+    restart: unless-stopped
+
+volumes:
+  caddy_data:
+  caddy_config:
