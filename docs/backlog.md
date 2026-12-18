@@ -17,6 +17,9 @@ docs/decisions.md when it is decided, and delete it here when it is done.
   require `GET /health` = 200 before pushing. The first deploy crashed on an empty `data/` (no Milvus
   collection, no `sources.json`) and no unit test caught it, because conftest copies `sources.json`
   into the test data folder. Fixed in code; this keeps it fixed.
+- **Per-IP login rate limit.** Lockout is per email (5 per 15 min), so password spraying across many
+  emails is not slowed, and anyone can lock a known email. Add a per-IP limit (Caddy, or the app using
+  X-Forwarded-For from Caddy only). Check `login_failures` weekly until then.
   
 ## Portfolio readiness
 
