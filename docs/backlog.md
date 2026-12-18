@@ -8,17 +8,23 @@ docs/decisions.md when it is decided, and delete it here when it is done.
 - **Backups on the server (11-4).** `backend/scripts/backup.py` and `restore.py` exist and are tested
   (decision 056). Still to do on AWS: run the backup nightly (systemd timer or cron), copy archives to S3
   with 30-day retention, and daily EBS snapshots (Data Lifecycle Manager). Do one real restore drill.
-- **Separate API keys per environment.** Local and server keys, so one can be rotated or revoked
-  alone.
+<!-- - **Separate API keys per environment.** Local and server keys, so one can be rotated or revoked
+  alone. -->
 - **Prompt injection in uploaded PDFs.** A user's PDF can contain text that tries to steer the LLM.
   Today the impact stays within that user's own answers (private folders, read-only tools). Record
   this in docs/design/auth.md and re-check it before any sharing between users.
-
+- **CI smoke test on an empty data volume (11-5).** Run the built image with an empty data volume and
+  require `GET /health` = 200 before pushing. The first deploy crashed on an empty `data/` (no Milvus
+  collection, no `sources.json`) and no unit test caught it, because conftest copies `sources.json`
+  into the test data folder. Fixed in code; this keeps it fixed.
+  
 ## Portfolio readiness
 
-- **Start from an empty data folder.** `data/sources.json` seeds the AMAT filings as `ready`, so a fresh
-  clone stops at startup ("collection has no chunks"). Either seed only when the processed data exists,
-  or start empty and let the user upload. Needed so a reviewer can run the README steps.
+- **Start from an empty data folder.** Half done in 11-4: a truly empty `data/` now starts (the
+  collection is created if missing, and a missing `sources.json` means no documents). Still open: a
+  fresh clone has the committed `data/sources.json`, which seeds the AMAT filings as `ready` without
+  their PDFs or chunks, so they get requeued and fail. Either seed only when the processed data exists,
+  or drop the seed and let the user upload. Needed so a reviewer can run the README steps.
 
 ## Accounts (after the closed beta)
 
@@ -77,3 +83,6 @@ docs/decisions.md when it is decided, and delete it here when it is done.
 - Stock price: no dual-axis chart. Use stacked small multiples with a shared year axis, or index both to 100.
   Check the data license before showing prices in a public app; v1 ships margins only.
 - Label clearly as "top 20 by current market cap" (the list changes over time).
+
+## Frontend
+- Redesign the frontend with /Unslop (after deployment is stable).
