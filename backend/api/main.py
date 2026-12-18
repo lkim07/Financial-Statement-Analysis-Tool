@@ -39,12 +39,14 @@ STATE: dict = {}
 def build_deps() -> Deps:
     """무거운 것들(임베딩 모델, Milvus, OpenAI 클라이언트)을 한 번만 만든다."""
     from answer import DB_PATH, EMBED_MODEL, missing_docs
+    from index import ensure_collection
     from openai import OpenAI
     from pymilvus import MilvusClient
     from router import load_docs
     from sentence_transformers import SentenceTransformer
 
     milvus = MilvusClient(DB_PATH)
+    ensure_collection(milvus, COLLECTION)  # 새 서버(빈 data/): 컬렉션이 없으면 빈 것을 만든다 (11-4)
     milvus.load_collection(COLLECTION)
     registry = load_docs()
     if missing := missing_docs(milvus, COLLECTION, registry):

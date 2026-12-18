@@ -385,6 +385,9 @@ def seed(conn: sqlite3.Connection, sources: list[dict]) -> int:
 
 
 def load_seed(path: Path = SOURCES) -> list[dict]:
+    """커밋된 초기 문서 목록. 없으면 빈 목록: 새 서버는 빈 상태로 켜지고, 데이터는 복원이나 업로드로 채운다 (11-4)."""
+    if not path.exists():
+        return []
     return json.loads(path.read_text(encoding="utf-8-sig"))
 
 
