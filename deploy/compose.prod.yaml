@@ -21,7 +21,8 @@ services:
       - "443:443"
     volumes:
       - ./Caddyfile:/etc/caddy/Caddyfile:ro
-      - caddy_data:/data        # 인증서
+      - ./certs:/certs:ro       # Cloudflare Origin 인증서 (fetch-certs.sh)
+      - caddy_data:/data
       - caddy_config:/config
     depends_on:
       - app
