@@ -6,6 +6,54 @@ Only choices with real alternatives are recorded here.
 
 ---
 
+## 059. PDFs stay on the server disk; S3 holds backups (Phase 11-4)
+
+**Context.** The plan was to store uploaded PDFs in S3 (PDF_STORAGE=s3). Parsing and the PDF viewer read
+local files, so S3 storage needs a local cache, re-download on a miss, and upload/delete kept in step.
+
+**Decision.** Keep PDFs on the EBS disk behind the storage interface. The nightly backup copies them to S3
+with the rest of data/ (35-day retention, slightly longer than the 30 days in 056), and daily snapshots
+cover the disk.
+
+**Consequences.** At most a day of uploads can be lost, with less code and fewer tests. Milvus Lite already
+limits us to one server, so S3 storage would not enable scaling yet. Revisit together with a server
+vector store or a second instance.
+
+---
+
+## 058. Edge protection with Cloudflare instead of IP blocking in the app (Phase 11-4)
+
+**Context.** Bots found the site within seconds of the first certificate (certificate transparency logs).
+The app locks an email after 5 failures but had no per-IP limit. Blocking IPs in the app means trusting
+X-Forwarded-For from Caddy only, and shared IPs (campus Wi-Fi, mobile CGNAT) make permanent blocks risky.
+
+**Decision.** Proxy through Cloudflare (SSL Full strict) with one free rate limiting rule on POST
+/auth/login and /auth/signup. Caddy serves a 15-year Cloudflare Origin certificate instead of Let's
+Encrypt, whose renewal can fail behind the proxy. The security group accepts 443 only from Cloudflare's
+IPv4 ranges, so the origin cannot be reached directly (a direct request times out).
+
+**Consequences.** Floods stop before the server and no IP code lives in the app. The free rule has short
+windows, so slow password spraying is still left to the per-email lockout and the 10-character minimum.
+Cloudflare's ranges must be rechecked now and then, and Caddy logs show Cloudflare IPs until real-IP
+headers are configured.
+
+---
+
+## 057. One EC2 instance with Docker Compose for the closed beta (Phase 11-4)
+
+**Context.** Milvus Lite and SQLite allow one process (decision 050). Measured memory: 554 MiB idle,
+1.06 GiB peak while reprocessing. The curriculum listed ECS Fargate or App Runner.
+
+**Decision.** One t4g.small (Graviton, arm64 like the build laptop) in us-west-2 for Canadian and Korean
+users, 30 GB gp3, 2 GB swap, Docker Compose with the app and Caddy. Images are built once and pulled from
+GHCR. No SSH: Session Manager only. An IAM role instead of keys; secrets in SSM Parameter Store.
+
+**Consequences.** About US$19/month and a setup that is easy to reason about. No high availability: a
+failed instance means restoring from a snapshot or a backup. Managed containers become worth it when the
+vector store moves to a server and the app can run as several stateless copies.
+
+---
+
 ## 056. Backups: consistent SQLite snapshots, Milvus rebuilt instead of copied (Phase 11)
 
 **Context.** All state is in data/ on one server (decision 050). Losing app.db loses accounts and history;

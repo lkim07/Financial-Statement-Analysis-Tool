@@ -40,6 +40,9 @@ docs/decisions.md when it is decided, and delete it here when it is done.
 - **Account emails.** Welcome email on sign-up, a notice when the plan changes, and password reset by
   email (open beta). Needs a sending service (AWS SES: leave the sandbox first) and our own domain
   with SPF/DKIM records, so it follows the domain and HTTPS setup in 11-4.
+- **Public demo account for reviewers.** Recruiters rarely ask for an invite. A demo account listed in the
+  README needs restrictions first: no password, name or email change, no uploads, a low daily question
+  quota, read-only shared samples. Then add the credentials to the README.
 
 ### Sign in with Google / GitHub (after 11-4, needs the real domain)
 - Uses the existing `identities` table (provider = google | github, subject = provider user id).
@@ -71,6 +74,10 @@ docs/decisions.md when it is decided, and delete it here when it is done.
 ## Operations
 
 - Store the LlamaParse job id, so a restart during parsing does not pay for a second parse.
+- **PDFs in S3 (deferred from 11-4).** PDFs stay on the server disk for now: the nightly backup already
+  copies them to S3, and Milvus Lite (one process) rules out running several servers anyway. Do this
+  together with moving to a server Milvus/Zilliz or adding a second server. Needs a local cache, because
+  parsing and the PDF viewer read local files.
 
 ## Technical debt
 
