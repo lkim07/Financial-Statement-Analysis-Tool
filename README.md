@@ -1,10 +1,13 @@
-# Evidence-Based Financial Report Analyst
+# CitedFinance: Evidence-Based Financial Report Analyst
+
+**Live at [citedfinance.com](https://citedfinance.com)** (closed beta, invite-only: [ask me for an invite](#author)).
 
 Ask questions about SEC filings (10-K, 10-Q, proxy statements) and get answers where **every sentence
 cites the page it came from**, with the evidence highlighted in the PDF. The focus is the question that
 number-reading tools answer poorly: **why did profit change?**
 
-> **Status (December 2026):** runs locally and in Docker. AWS deployment is in progress ([roadmap](#roadmap)).
+> **Status (December 2026):** deployed on AWS behind Cloudflare, with nightly backups. CI/CD and
+> monitoring are next ([roadmap](#roadmap)).
 
 ![Click a citation: the PDF opens at that page with the evidence highlighted](docs/images/ask-citation.gif)
 
@@ -78,6 +81,45 @@ flowchart LR
   and the same code checks on the final answer. Missing companies are reported as unavailable, never
   substituted.
 
+## Deployment
+
+```mermaid
+flowchart LR
+    User[Browser] --> CF[Cloudflare<br/>proxy, HTTPS,<br/>login rate limit]
+    subgraph AWS["AWS us-west-2"]
+        SG{{Security group<br/>443 from Cloudflare only}}
+        subgraph EC2["EC2 t4g.small (Graviton), Docker Compose"]
+            Caddy[Caddy<br/>Origin certificate] --> App[App container<br/>FastAPI, Milvus Lite, SQLite]
+            App --> Disk[(EBS disk<br/>data/)]
+        end
+        SG --> Caddy
+        Disk -- nightly backup --> S3[(S3<br/>35-day retention)]
+        Disk -. daily snapshot, keep 7 .-> Snap[(EBS snapshots)]
+        SSM[SSM Parameter Store<br/>API keys, TLS key] -. read at deploy .-> App
+    end
+    CF --> SG
+    GHCR[GHCR<br/>arm64 image] -. pull .-> App
+```
+
+- **One small server, on purpose.** Milvus Lite and SQLite are single-process, so one Graviton instance
+  with Docker Compose (app + Caddy) fits the closed beta at about US$19/month. Measured memory: 0.55 GiB
+  idle, 1.06 GiB peak while reprocessing a filing, so 2 GB RAM plus 2 GB swap.
+- **The origin is not reachable directly.** Cloudflare proxies all traffic and rate-limits sign-in and
+  sign-up per IP; the security group accepts port 443 only from Cloudflare's IP ranges, and port 22 is
+  closed (shell access goes through SSM Session Manager). The app keeps its own per-email lockout for
+  slow password spraying.
+- **No stored credentials on the server.** The instance uses an IAM role with least privilege (it can
+  write backups but not delete them). API keys and the TLS key live in SSM Parameter Store and are written
+  to root-only files at deploy time; nothing secret is in the image or the repository.
+- **Backups in two layers.** A nightly app-consistent backup (SQLite online backup, PDFs, chunks; the
+  vector index is rebuilt from chunks on restore) goes to S3 through a systemd timer; Data Lifecycle
+  Manager takes daily disk snapshots. The restore path was tested by moving the local data to the server
+  with the same scripts.
+- **What the first deploy taught.** The app crashed on an empty data folder (no vector collection, no seed
+  file) because every test environment had been prepared like the development machine. Both are fixed
+  and tested; a CI smoke test that starts the image on an empty volume is next.
+- Server files: [`deploy/`](deploy/) (production compose, Caddyfile, scripts, IAM and lifecycle policies).
+
 ## Evaluation
 
 All numbers below come from scripts in [`evals/`](evals/) and are logged per run in
@@ -122,7 +164,8 @@ is planned before these numbers are final ([backlog](docs/backlog.md)).
   reprocesses the document; parsing is served from cache. Deleting and moving documents go through the
   same single worker, so search chunks, numbers and files cannot drift apart.
 - **One source of truth for paths and storage.** Data paths live in one module and can be moved with
-  one environment variable; PDFs go through a storage interface (local now, S3 next).
+  one environment variable; PDFs go through a storage interface (local disk, copied to S3 by the nightly
+  backup; an S3 backend is deferred until the vector store moves off Milvus Lite).
 - **Tests never touch real data.** The test session redirects the data folder before any module loads,
   and a test asserts it. (A bug here once wrote test rows into the real database; the fix is described
   in the commit history.)
@@ -130,9 +173,9 @@ is planned before these numbers are final ([backlog](docs/backlog.md)).
   HttpOnly / Secure / SameSite cookie, Origin checks on writes, login throttling. Every endpoint goes
   through one access check (other users' folders answer 404, tested request by request), and free-plan
   quotas are checked before any paid API call. Design: [`docs/design/auth.md`](docs/design/auth.md).
-- **54 recorded design decisions** with context, alternatives and consequences:
+- **56 recorded design decisions** with context, alternatives and consequences:
   [`docs/decisions.md`](docs/decisions.md).
-- **268 automated tests** (pytest), runnable without OpenAI, Milvus or the embedding model.
+- **304 automated tests** (pytest); CI runs the ones that need no OpenAI, Milvus or embedding model.
 
 ## Tech stack
 
@@ -144,7 +187,8 @@ is planned before these numbers are final ([backlog](docs/backlog.md)).
 | LLM | OpenAI Responses API (structured outputs, function tools) |
 | Data | SQLite (registry, statement facts, answers, accounts) |
 | Frontend | React, TypeScript, Vite, react-pdf |
-| Delivery | Docker (CPU-only PyTorch, arm64), GitHub Actions; AWS EC2 + S3 planned |
+| Delivery | Docker (CPU-only PyTorch, arm64), GHCR, GitHub Actions CI |
+| Hosting | AWS EC2 (Graviton), S3, SSM Parameter Store, IAM roles, Data Lifecycle Manager; Cloudflare; Caddy |
 
 ## Repository layout
 
@@ -158,6 +202,7 @@ backend/
   auth/      accounts, sessions, invites, admin CLI
 frontend/    React UI (dashboard, ask, compare, PDF viewer)
 evals/       golden sets, evaluation scripts, results
+deploy/      production compose, Caddyfile, server scripts, systemd units, AWS policies
 docs/        decisions, design notes, backlog
 tests/       pytest suite
 ```
@@ -188,9 +233,10 @@ uv run --project backend python backend/auth/admin.py invite --note "a friend"
 ```
 
 Filings and processed data are not committed (SEC filings are public, but parsing costs LlamaParse
-credits and the processed data is large). The server currently expects the processed sample
-companies to be present; starting from an empty data folder is on the [backlog](docs/backlog.md).
-A hosted demo will replace this step once the AWS deployment is live.
+credits and the processed data is large). An empty data folder starts with no documents: create a
+company folder and upload a 10-K. A fresh clone still seeds the sample filings from `data/sources.json`
+without their PDFs ([backlog](docs/backlog.md)); the hosted site at
+[citedfinance.com](https://citedfinance.com) has the processed samples.
 
 ## Roadmap
 
@@ -199,10 +245,14 @@ A hosted demo will replace this step once the AWS deployment is live.
 - [x] Comparison agent, 10-Q / TTM, answer history (Phase 10)
 - [x] Docker image, configurable paths, storage interface (Phase 11)
 - [x] Closed beta accounts: invite-only sign-in, private folders, shared samples, quotas, account settings
-- [ ] AWS deployment: EC2 (Graviton) + S3, HTTPS, CI/CD, budget alarms, backups
+- [x] AWS deployment: EC2 (Graviton), Cloudflare + Caddy HTTPS, IAM role, SSM secrets, nightly S3 backups,
+      disk snapshots, budget alarm
+- [ ] CI/CD: build on an arm runner, smoke-test on an empty volume, push to GHCR, deploy on merge
+- [ ] Monitoring: uptime check, alert when a backup is missing
 - [ ] Held-out evaluation set; cash-flow bridge
 
 ## Author
 
 Nayeon Kim — UBC Computer Engineering. Built as a hands-on study of RAG, evaluation and LLM
-engineering, with design decisions recorded as the project grew.
+engineering, with design decisions recorded as the project grew. For a beta invite, contact me on
+LinkedIn(https://www.linkedin.com/in/nayeon-kim-42533a220/) or open an issue in this repository.
