@@ -1,0 +1,11 @@
+# 백업 한 번 실행 (Phase 11-4). 타이머(citedfinance-backup.timer)가 부른다
+#   지금 한 번:  sudo systemctl start citedfinance-backup.service
+#   기록 보기:   journalctl -u citedfinance-backup -n 30
+[Unit]
+Description=CitedFinance backup to S3
+Wants=network-online.target
+After=network-online.target docker.service
+
+[Service]
+Type=oneshot
+ExecStart=/opt/citedfinance/backup-to-s3.sh

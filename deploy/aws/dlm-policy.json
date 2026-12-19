@@ -1,0 +1,13 @@
+{
+  "PolicyType": "EBS_SNAPSHOT_MANAGEMENT",
+  "ResourceTypes": ["VOLUME"],
+  "TargetTags": [{ "Key": "Name", "Value": "citedfinance-root" }],
+  "Schedules": [
+    {
+      "Name": "daily-keep-7",
+      "CreateRule": { "Interval": 24, "IntervalUnit": "HOURS", "Times": ["12:00"] },
+      "RetainRule": { "Count": 7 },
+      "CopyTags": true
+    }
+  ]
+}
