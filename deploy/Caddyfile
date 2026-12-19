@@ -1,0 +1,21 @@
+# Caddy: 들어온 요청을 앱(app:8000)에 넘긴다 (Phase 11-4)
+# 방문자 ↔ Cloudflare(프록시, SSL 모드 Full (strict)) ↔ Caddy
+# 인증서는 Cloudflare Origin 인증서(15년). fetch-certs.sh가 Parameter Store에서 받아 certs/ 에 둔다.
+# Let's Encrypt 자동 갱신은 프록시 뒤에서 꼬일 수 있어서 쓰지 않는다
+
+citedfinance.com {
+	tls /certs/origin.pem /certs/origin.key
+	encode zstd gzip
+
+	request_body {
+		max_size 55MB
+	}
+
+	reverse_proxy app:8000
+}
+
+www.citedfinance.com {
+	tls /certs/origin.pem /certs/origin.key
+	redir https://citedfinance.com{uri} permanent
+}
+

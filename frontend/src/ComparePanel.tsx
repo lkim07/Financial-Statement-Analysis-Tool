@@ -31,6 +31,8 @@ type Props = {
   onStop: () => void;
   onSelect: (sourceId: string) => void;
   onOpenSaved: (id: number) => void;
+  onDeleteSaved: (ids: number[]) => void; // 기록에서 지우기
+  onClearSaved: () => void; // 비교 기록 모두 지우기
 };
 
 /** 타임라인 한 줄: 도구 이름 대신 사람이 읽는 말로 */
@@ -73,7 +75,8 @@ function chipText(s: Source): string {
   return s.kind === "registry" ? "Companies in this app" : s.label;
 }
 
-export function ComparePanel({ companies, state, onAsk, onStop, onSelect, onOpenSaved }: Props) {
+export function ComparePanel({ companies, state, onAsk, onStop, onSelect, onOpenSaved, onDeleteSaved, onClearSaved }: Props) {
+  const [confirmClear, setConfirmClear] = useState(false);
   const [question, setQuestion] = useState("");
   const [repeat, setRepeat] = useState<SavedAnswer | null>(null);
   const [manualOn, setManualOn] = useState<string[]>([]);
@@ -164,15 +167,34 @@ export function ComparePanel({ companies, state, onAsk, onStop, onSelect, onOpen
       )}
       {recent.length > 0 && (
         <div className="examples recent">
-          <span className="hint">Recent</span>
+          <span className="hint recent-head">
+            Recent
+            {confirmClear ? (
+              <>
+                {" "}· Clear all?{" "}
+                <button type="button" className="link small danger" onClick={() => { onClearSaved(); setConfirmClear(false); }}>
+                  Yes
+                </button>{" "}
+                <button type="button" className="link small" onClick={() => setConfirmClear(false)}>No</button>
+              </>
+            ) : (
+              <button type="button" className="link small" disabled={state.loading} onClick={() => setConfirmClear(true)}>Clear</button>
+            )}
+          </span>
           {recent.map((s) => (
-            <button key={s.id} type="button" disabled={state.loading} className={s.stale ? "stale" : ""}
-                    title={s.stale ? "Documents changed since this answer: click to ask again"
-                      : `Saved ${whenText(s.created_at)}: click to show it`}
-                    onClick={() => (s.stale ? onAsk(s.question, s.company_ids) : onOpenSaved(s.id))}>
-              {s.question} <span className="hint">· {s.company_ids.map((id) => names[id] ?? id).join(", ")}</span>
-              {s.stale ? " ↻" : ""}
-            </button>
+            <div key={s.id} className="recent-item">
+              <button type="button" disabled={state.loading} className={s.stale ? "stale" : ""}
+                      title={s.stale ? "Documents changed since this answer: click to ask again"
+                        : `Saved ${whenText(s.created_at)}: click to show it`}
+                      onClick={() => (s.stale ? onAsk(s.question, s.company_ids) : onOpenSaved(s.id))}>
+                {s.question} <span className="hint">· {s.company_ids.map((id) => names[id] ?? id).join(", ")}</span>
+                {s.stale ? " ↻" : ""}
+              </button>
+              <button type="button" className="remove" disabled={state.loading} title="Remove from history"
+                      aria-label={`Remove "${s.question}" from history`} onClick={() => onDeleteSaved([s.id])}>
+                ×
+              </button>
+            </div>
           ))}
         </div>
       )}

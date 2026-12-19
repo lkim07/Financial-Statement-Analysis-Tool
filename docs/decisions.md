@@ -6,6 +6,174 @@ Only choices with real alternatives are recorded here.
 
 ---
 
+## 059. PDFs stay on the server disk; S3 holds backups (Phase 11-4)
+
+**Context.** The plan was to store uploaded PDFs in S3 (PDF_STORAGE=s3). Parsing and the PDF viewer read
+local files, so S3 storage needs a local cache, re-download on a miss, and upload/delete kept in step.
+
+**Decision.** Keep PDFs on the EBS disk behind the storage interface. The nightly backup copies them to S3
+with the rest of data/ (35-day retention, slightly longer than the 30 days in 056), and daily snapshots
+cover the disk.
+
+**Consequences.** At most a day of uploads can be lost, with less code and fewer tests. Milvus Lite already
+limits us to one server, so S3 storage would not enable scaling yet. Revisit together with a server
+vector store or a second instance.
+
+---
+
+## 058. Edge protection with Cloudflare instead of IP blocking in the app (Phase 11-4)
+
+**Context.** Bots found the site within seconds of the first certificate (certificate transparency logs).
+The app locks an email after 5 failures but had no per-IP limit. Blocking IPs in the app means trusting
+X-Forwarded-For from Caddy only, and shared IPs (campus Wi-Fi, mobile CGNAT) make permanent blocks risky.
+
+**Decision.** Proxy through Cloudflare (SSL Full strict) with one free rate limiting rule on POST
+/auth/login and /auth/signup. Caddy serves a 15-year Cloudflare Origin certificate instead of Let's
+Encrypt, whose renewal can fail behind the proxy. The security group accepts 443 only from Cloudflare's
+IPv4 ranges, so the origin cannot be reached directly (a direct request times out).
+
+**Consequences.** Floods stop before the server and no IP code lives in the app. The free rule has short
+windows, so slow password spraying is still left to the per-email lockout and the 10-character minimum.
+Cloudflare's ranges must be rechecked now and then, and Caddy logs show Cloudflare IPs until real-IP
+headers are configured.
+
+---
+
+## 057. One EC2 instance with Docker Compose for the closed beta (Phase 11-4)
+
+**Context.** Milvus Lite and SQLite allow one process (decision 050). Measured memory: 554 MiB idle,
+1.06 GiB peak while reprocessing. The curriculum listed ECS Fargate or App Runner.
+
+**Decision.** One t4g.small (Graviton, arm64 like the build laptop) in us-west-2 for Canadian and Korean
+users, 30 GB gp3, 2 GB swap, Docker Compose with the app and Caddy. Images are built once and pulled from
+GHCR. No SSH: Session Manager only. An IAM role instead of keys; secrets in SSM Parameter Store.
+
+**Consequences.** About US$19/month and a setup that is easy to reason about. No high availability: a
+failed instance means restoring from a snapshot or a backup. Managed containers become worth it when the
+vector store moves to a server and the app can run as several stateless copies.
+
+---
+
+## 056. Backups: consistent SQLite snapshots, Milvus rebuilt instead of copied (Phase 11)
+
+**Context.** All state is in data/ on one server (decision 050). Losing app.db loses accounts and history;
+losing PDFs or the parse cache costs uploads and LlamaParse credits.
+
+**Decision.** backend/scripts/backup.py writes one tar.gz: SQLite files through the online backup API
+(consistent while the app writes), PDFs, parse cache, chunks, learned label map. Milvus Lite is left out:
+a byte copy of a file the server is writing can be broken, and it is rebuilt for free from the chunks.
+restore.py unpacks into an empty folder only, refuses unsafe paths, and rebuilds the index.
+Archives are named by UTC time, written under a temporary name first, and pruned to the newest 30.
+On AWS (11-4): nightly run, copy to S3 with 30-day retention, daily EBS snapshots.
+
+**Consequences.** A restore takes minutes of local embedding instead of a file copy, but every backup is
+restorable by construction, and tests run backup -> restore -> rebuild.
+
+---
+
+## 055. Off-topic gate before any LLM call, threshold set by measurement (Phase 11-3)
+
+**Context.** The question box could be used as a free general-purpose chatbot (code, essays). Off-topic
+questions still paid for routing, retrieval and one LLM call before being answered "no evidence".
+
+**Decision.** Embed the question locally and compare it with the closest body chunk of the chosen
+companies; below RELEVANCE_MIN the request is refused with 422 and an example question: no router, no
+LLM, no quota used. Refusals are logged with their score. Other layers stay: scope rules in the
+instructions, citation checks, an output token cap, the daily quota.
+
+**Measurement (evals/eval_relevance.py).** Golden questions only (n=90): min 0.687 vs off-topic max 0.642,
+an apparent clean gap. Adding short user-style questions (n=18) broke it: "Who are the biggest
+customers?" scored 0.592. Threshold 0.55 refuses 0/108 real questions and stops 11/20 off-topic ones.
+Wrongly refusing a real question costs more than letting an odd one reach an LLM that can only answer
+from the filings.
+
+**Not done yet.** An LLM check for the 0.55-0.65 grey zone (the cascade the router uses), if the logs
+show real abuse.
+
+---
+
+## 054. Own authentication for the closed beta (Phase 11-3)
+
+**Context.** Invite-only access, private folders per user, quotas. Google/GitHub sign-in and email
+come later (decision 051).
+
+**Decision.** Build it in the app (FastAPI + SQLite) instead of a managed identity service:
+argon2id password hashes, server-side sessions in an HttpOnly/Secure/SameSite=Lax cookie, Origin
+check on writes, login throttling, single-use invite codes, an admin CLI for password resets and
+plans. Users have many identities (provider + subject) so OAuth can be added without migrating users.
+Every endpoint goes through one access check; other users' folders answer 404.
+Quotas: free 30 questions/day and 10 uploads/month (UTC), `unlimited` plan set by the admin.
+Details: docs/design/auth.md.
+
+**Rejected for now.** Managed auth (Cognito, Auth0, Clerk): less to build, but the closed beta needs
+only email + invite code, and building it shows how sessions and password storage work.
+JWTs: logout and disabling users would not take effect until the token expires.
+
+---
+
+## 053. PDFs go through one storage interface (Phase 11-2b)
+
+**Context.** PDFs were written with shutil in uploads.py and deleted in pipeline.py. Moving them
+to S3 would mean editing every caller. Databases (SQLite, Milvus Lite) cannot live on S3: they
+rewrite parts of files and lock them.
+
+**Decision.** backend/ingest/storage.py is the only code that stores, copies or deletes PDFs.
+The key is the document's `file` column (relative to the data folder), so the database does not
+change when the backend does. Readers get a local file path (registry.pdf_path -> local_path):
+PyMuPDF and LlamaParse need files, so a remote backend downloads to a local cache once.
+`url(key)` lets the viewer download straight from the backend when one is available.
+Keys that point outside the data folder are refused. PDF_STORAGE selects the backend
+(local now; s3 in 11-4).
+
+---
+
+## 052. Data paths live in one module (Phase 11-2)
+
+**Context.** The same files were named in several modules ("data/numbers.db" in extract.py and
+bridge.py, "data/milvus.db" in index.py and answer.py). Changing one and not the other makes
+the writer and the reader use different files, with no error: "no evidence" or an empty dashboard.
+
+**Decision.** backend/ingest/paths.py is the only place that names data paths. Every path can be
+overridden by an environment variable (DATA_DIR, APP_DB, NUMBERS_DB, MILVUS_URI); defaults are
+unchanged. MILVUS_URI takes a file path (Milvus Lite) or a server URL (Milvus, Zilliz Cloud).
+A test fails if a "data/..." literal appears anywhere else in backend/.
+
+---
+
+## 051. Closed beta: invite-only accounts, providers added in stages
+
+**Context.** Every question costs OpenAI tokens and every upload costs LlamaParse credits.
+Long term the app needs email/password, GitHub and Google sign-in.
+
+**Decision.** Stage 1 (closed beta): sign-up requires an invite code the owner issues.
+Users can upload (per-user quotas). Accounts are modeled as one user with many identities
+(provider + subject), so adding GitHub or Google later attaches to existing users.
+Later stages (open beta, early access) relax the invite gate; nothing in the data model
+changes.
+
+---
+
+## 050. Deploy on one server first, with swappable storage (Phase 11)
+
+**Context.** All state is local files (SQLite x2, Milvus Lite, PDFs, parse cache) and the app
+assumes one process (Milvus Lite lock, one worker). Expected users: tens, by invitation.
+
+**Decision.** Deploy one EC2 instance running Docker Compose. Data lives on an attached volume
+(EBS), never inside the container. PDFs move to S3 behind a small storage interface, so the
+other stores can later move to managed services (RDS, Zilliz Cloud / pgvector) without
+rewriting callers.
+
+**Rejected for now.** ECS Fargate / App Runner: needs every store moved out first, adds fixed
+monthly costs (database, load balancer), and buys scaling we do not need.
+
+**Consequences.** One server is a single point of failure: backups (EBS snapshots) are required.
+Moving to containers later is a storage migration, not a redesign.
+- Instance: t4g.small (2 GB, arm64) plus a 2 GB swap file. Measured in Docker: idle 554 MiB,
+ask/compare ~580 MiB, peak 1.06 GiB while reprocessing a 10-K (one worker, one document at
+a time). Resize to t4g.medium if memory alarms fire.
+
+---
+
 ## 049. Answer history is stored on the server, as shown (Phase 10-7)
 
 **Context.** Refreshing the page lost every question and answer. Users expect to come back to an

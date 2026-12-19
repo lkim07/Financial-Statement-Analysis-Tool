@@ -12,9 +12,11 @@
 
 import argparse
 import sqlite3
+import sys
 from pathlib import Path
 
-DB_PATH = Path("data/numbers.db")
+sys.path.insert(0, str(Path(__file__).resolve().parents[1] / "ingest"))
+from paths import NUMBERS_DB as DB_PATH  # noqa: E402 - extract.py와 같은 파일 (Phase 11-2)
 
 # (부호, 항목): 이 항목들의 기여도를 더하면 순이익 변화와 정확히 같아야 한다
 NET_INCOME_BRIDGE = [

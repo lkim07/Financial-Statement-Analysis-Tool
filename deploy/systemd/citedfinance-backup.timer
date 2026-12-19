@@ -1,0 +1,12 @@
+# 매일 11:00 UTC (밴쿠버 새벽 3시, 서울 저녁 8시) 백업 (Phase 11-4)
+#   다음 실행 시각: systemctl list-timers citedfinance-backup.timer
+[Unit]
+Description=Nightly CitedFinance backup
+
+[Timer]
+OnCalendar=*-*-* 11:00:00 UTC
+Persistent=true
+RandomizedDelaySec=10min
+
+[Install]
+WantedBy=timers.target

@@ -7,9 +7,9 @@ seed: an empty database is filled from it on first use. No document-specific val
 from contextlib import closing
 from pathlib import Path
 
+import storage
 import store
-
-DATA = Path("data")
+from paths import DATA  # noqa: F401 - pipeline이 registry.DATA를 쓴다
 
 
 def _conn():
@@ -57,7 +57,8 @@ def doc_title(doc: dict) -> str:
 
 
 def pdf_path(doc: dict) -> Path:
-    return DATA / doc["file"]
+    """PDF를 여는 모든 곳이 이 함수를 지난다. 저장소가 S3여도 로컬 파일 경로를 준다 (storage.py)."""
+    return storage.local_path(doc["file"])
 
 
 def parsed_dir(doc: dict, parser: str) -> Path:

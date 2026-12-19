@@ -7,6 +7,7 @@ pytest.importorskip("fastapi")
 from fastapi import FastAPI  # noqa: E402
 from fastapi.testclient import TestClient  # noqa: E402
 
+import auth_api  # noqa: E402
 import history  # noqa: E402
 import store  # noqa: E402
 
@@ -80,8 +81,9 @@ def test_deleting_a_folder_deletes_its_answers(conn):
 def test_api(conn):
     app = FastAPI()
     app.include_router(history.router)
+    app.dependency_overrides[auth_api.current_user] = lambda: {"id": 1, "is_admin": False}
     client = TestClient(app)
-    aid = history.save("ask", ["vlo"], "Why?", ANSWER)
+    aid = history.save("ask", ["vlo"], "Why?", ANSWER, user_id=1)
     assert client.get("/answers", params={"kind": "ask", "company_id": "vlo"}).json()[0]["id"] == aid
     assert client.get(f"/answers/{aid}").json()["response"] == ANSWER
     assert client.get("/answers/999").status_code == 404
@@ -93,3 +95,34 @@ def test_save_failure_does_not_break_the_answer(monkeypatch):
         raise OSError("disk full")
     monkeypatch.setattr(store, "connect", broken)
     assert history.save("ask", ["vlo"], "Why?", ANSWER) is None
+
+def test_answers_belong_to_the_user_who_asked(conn):
+    """다른 사용자의 질문 기록은 목록에도 없고, id로 열어도 없는 것과 같다 (Phase 11-3)."""
+    app = FastAPI()
+    app.include_router(history.router)
+    mine = history.save("ask", ["vlo"], "mine", ANSWER, user_id=1)
+    theirs = history.save("ask", ["vlo"], "theirs", ANSWER, user_id=2)
+    app.dependency_overrides[auth_api.current_user] = lambda: {"id": 1, "is_admin": False}
+    client = TestClient(app)
+    assert [a["id"] for a in client.get("/answers", params={"kind": "ask", "company_id": "vlo"}).json()] == [mine]
+    assert client.get(f"/answers/{theirs}").status_code == 404
+    app.dependency_overrides.clear()
+    assert client.get("/answers", params={"kind": "ask"}).status_code == 401  # 로그인하지 않으면 아무것도
+
+
+def test_users_delete_their_own_history(conn):
+    app = FastAPI()
+    app.include_router(history.router)
+    app.dependency_overrides[auth_api.current_user] = lambda: {"id": 1, "is_admin": False}
+    client = TestClient(app)
+    a = history.save("ask", ["vlo"], "one", ANSWER, user_id=1)
+    b = history.save("ask", ["vlo"], "two", ANSWER, user_id=1)
+    history.save("ask", ["lrcx"], "lam", ANSWER, user_id=1)
+    history.save("compare", ["vlo", "lrcx"], "both", ANSWER, user_id=1)
+    theirs = history.save("ask", ["vlo"], "theirs", ANSWER, user_id=2)
+    assert client.delete(f"/answers/{a}").status_code == 204
+    assert client.delete(f"/answers/{theirs}").status_code == 404  # 남의 기록은 지울 수 없다 (없는 것과 같다)
+    assert client.delete("/answers", params={"kind": "ask", "company_id": "vlo"}).json() == {"deleted": 1}  # b만
+    left = {(r["kind"], r["question"]) for r in conn.execute("SELECT kind, question FROM answers")}
+    assert left == {("ask", "lam"), ("compare", "both"), ("ask", "theirs")}  # 다른 폴더, 비교, 남의 것은 그대로
+    assert b not in [r["id"] for r in conn.execute("SELECT id FROM answers")]

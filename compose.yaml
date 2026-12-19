@@ -1,0 +1,13 @@
+# 로컬에서 배포와 같은 모양으로 띄우기 (Phase 11-1)
+#   docker compose up --build
+# 실행 중인 uvicorn 개발 서버는 먼저 끈다: Milvus Lite는 한 프로세스만 열 수 있다
+services:
+  app:
+    build: .
+    image: fsa-app:local
+    env_file: .env            # 비밀은 실행할 때만 (이미지 안에는 없다)
+    ports:
+      - "8000:8000"
+    volumes:
+      - ./data:/app/data      # 데이터는 컨테이너 밖에: 컨테이너를 지워도 남는다
+    restart: unless-stopped

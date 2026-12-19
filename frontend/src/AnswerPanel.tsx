@@ -40,6 +40,8 @@ type Props = {
   savedAt: string | null; // 지금 보이는 답이 저장된 답이면 그 시각
   onAsk: (question: string) => void;
   onOpenSaved: (id: number) => void; // 저장된 답 보기: LLM을 부르지 않는다
+  onDeleteSaved: (ids: number[]) => void; // 기록에서 지우기 (같은 질문의 기록 모두)
+  onClearSaved: () => void; // 이 폴더의 기록 모두 지우기
   onSelect: (sourceId: string) => void;
 };
 
@@ -48,7 +50,8 @@ function chipText(source: Source): string {
 }
 
 export function AnswerPanel({ companyName, loading, error, answer, selected, saved, savedAt, onAsk, onOpenSaved,
-                             onSelect }: Props) {
+                             onDeleteSaved, onClearSaved, onSelect }: Props) {
+  const [confirmClear, setConfirmClear] = useState(false);
   const [question, setQuestion] = useState(answer?.question ?? "");
   const [copied, setCopied] = useState(false);
   // 같은 질문을 또 보냈다: 저장된 답(무료, 바로)과 새로 묻기(문서를 다시 읽는다) 중 고르게 한다
@@ -138,15 +141,35 @@ export function AnswerPanel({ companyName, loading, error, answer, selected, sav
       )}
       {recent.length > 0 && (
         <div className="examples recent">
-          <span className="hint">Recent</span>
+          <span className="hint recent-head">
+            Recent
+            {confirmClear ? (
+              <>
+                {" "}· Clear all?{" "}
+                <button type="button" className="link small danger" onClick={() => { onClearSaved(); setConfirmClear(false); }}>
+                  Yes
+                </button>{" "}
+                <button type="button" className="link small" onClick={() => setConfirmClear(false)}>No</button>
+              </>
+            ) : (
+              <button type="button" className="link small" disabled={loading} onClick={() => setConfirmClear(true)}>Clear</button>
+            )}
+          </span>
           {recent.map((s) => (
             // 저장된 답은 바로 연다. 그 뒤 문서가 바뀐 답은 보여 주지 않고 다시 묻는다
-            <button key={s.id} type="button" disabled={loading} className={s.stale ? "stale" : ""}
-                    title={s.stale ? "Documents changed since this answer: click to ask again"
-                      : `Saved ${whenText(s.created_at)}: click to show it`}
-                    onClick={() => (s.stale ? submit(s.question, true) : onOpenSaved(s.id))}>
-              {s.question}{s.stale ? " ↻" : ""}
-            </button>
+            <div key={s.id} className="recent-item">
+              <button type="button" disabled={loading} className={s.stale ? "stale" : ""}
+                      title={s.stale ? "Documents changed since this answer: click to ask again"
+                        : `Saved ${whenText(s.created_at)}: click to show it`}
+                      onClick={() => (s.stale ? submit(s.question, true) : onOpenSaved(s.id))}>
+                {s.question}{s.stale ? " ↻" : ""}
+              </button>
+              <button type="button" className="remove" disabled={loading} title="Remove from history"
+                      aria-label={`Remove "${s.question}" from history`}
+                      onClick={() => onDeleteSaved(saved.filter((t) => sameQuestion(t.question, s.question)).map((t) => t.id))}>
+                ×
+              </button>
+            </div>
           ))}
         </div>
       )}

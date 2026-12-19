@@ -9,6 +9,7 @@ from fastapi import FastAPI  # noqa: E402
 from fastapi.testclient import TestClient  # noqa: E402
 
 import store  # noqa: E402
+import auth_api  # noqa: E402
 import uploads  # noqa: E402
 from detect import detect_cover, fiscal_year_of  # noqa: E402
 from registry import doc_label  # noqa: E402
@@ -77,10 +78,12 @@ def client(tmp_path, monkeypatch):
     uploads.WORKER.update(worker=FakeWorker(), on_change=lambda: None)
     app = FastAPI()
     app.include_router(uploads.router)
+    app.dependency_overrides[auth_api.current_user] = lambda: {"id": 1, "is_admin": False}
     c = TestClient(app)
-    c.post("/companies", json={"company_id": "vlo", "name": "Valero Energy", "ticker": "VLO"})
-    c.post("/companies", json={"company_id": "lrcx", "name": "Lam Research", "ticker": "LRCX"})
     conn = store.connect()
+    # 폴더는 이 사용자의 것으로 바로 넣는다 (화면에서 만들면 id 앞에 'u1-'이 붙는다)
+    store.add_company(conn, "vlo", "Valero Energy", "VLO", owner_id=1)
+    store.add_company(conn, "lrcx", "Lam Research", "LRCX", owner_id=1)
     store.add_document(conn, {"doc_id": "vlo-10k-fy2025", "company_id": "vlo", "doc_type": "10-K", "fiscal_year": 2025,
                               "period_end": "2025-12-31", "file": "x.pdf", "sha256": "a" * 64}, status="ready")
     store.add_document(conn, {"doc_id": "lrcx-10k-fy2026", "company_id": "lrcx", "doc_type": "10-K",

@@ -113,6 +113,7 @@ button.danger:not(.link) { background: #b42318; color: white; border: 0; border-
 .badge { margin-left: 6px; font-size: 11px; padding: 1px 6px; border-radius: 10px; }
 .badge.working { background: #fdf3dd; color: #8a5a00; }
 .badge.failed { background: #fbebeb; color: #b42318; }
+.badge.sample { background: #ddf4ff; color: #0969da; } /* 공유 샘플 (Phase 11-3) */
 .doc { padding: 6px; border: 1px solid #e3e1db; border-radius: 6px; margin-bottom: 6px; }
 .doc-head strong { overflow-wrap: anywhere; }
 .doc.failed { border-color: #f1b5b2; }
@@ -183,3 +184,42 @@ button.danger:not(.link) { background: #b42318; color: white; border: 0; border-
 .repeat { display: flex; flex-wrap: wrap; gap: 8px; align-items: center; margin: 8px 0; padding: 8px 10px;
           background: #ddf4ff; border-radius: 6px; font-size: 0.85rem; }
 .repeat button { padding: 4px 10px; border: 1px solid #0969da; border-radius: 6px; background: white; color: #0969da; }
+/* ---------- 로그인 (Phase 11-3) ---------- */
+.top .account { margin-left: auto; display: flex; align-items: center; gap: 10px; font-size: 0.85rem; color: #656d76; }
+.top .account button { border: 1px solid #d0d7de; background: white; border-radius: 6px; padding: 4px 10px; color: #1f2328; }
+.login-page { min-height: 100vh; display: flex; flex-direction: column; align-items: center; justify-content: center;
+              gap: 12px; font-family: system-ui, sans-serif; color: #1f2328; background: #f6f8fa; }
+.login-card { width: min(380px, 92vw); display: flex; flex-direction: column; gap: 12px; padding: 28px;
+              background: white; border: 1px solid #d0d7de; border-radius: 12px; }
+.login-card h1 { font-size: 1.05rem; margin: 0 0 4px; }
+.login-card label { display: flex; flex-direction: column; gap: 4px; font-size: 0.85rem; font-weight: 600; }
+.login-card input { font: inherit; font-weight: 400; padding: 8px; border: 1px solid #d0d7de; border-radius: 6px; }
+.login-card .hint { margin: -4px 0 0; font-weight: 400; }
+.login-tabs { display: flex; gap: 4px; border-bottom: 1px solid #e5e7eb; }
+.login-tabs button { border: 0; background: none; padding: 6px 10px; color: #656d76; border-bottom: 2px solid transparent; }
+.login-tabs button.active { color: #0969da; border-bottom-color: #0969da; }
+.login-card .primary { padding: 9px; border: 0; border-radius: 6px; background: #1f6feb; color: white; }
+.login-card .primary:disabled { background: #8c959f; cursor: default; }
+
+/* ---------- 기록 지우기, 계정 설정 (Phase 11-3) ---------- */
+.recent-head { display: flex; align-items: center; gap: 6px; }
+.recent-item { display: flex; gap: 4px; align-items: stretch; }
+.recent-item > button:first-child { flex: 1; }
+.recent-item .remove { border: 0; background: none; color: #8c959f; padding: 0 8px; font-size: 1rem; }
+.recent-item .remove:hover:not(:disabled) { color: #b42318; }
+.top .account .account-name { border: 0; background: none; padding: 4px 6px; color: #656d76; }
+.top .account .account-name:hover { color: #0969da; text-decoration: underline; }
+.modal-backdrop { position: fixed; inset: 0; background: rgba(31, 35, 40, 0.35); display: flex;
+                  align-items: flex-start; justify-content: center; padding-top: 10vh; z-index: 50; }
+.modal { width: min(440px, 92vw); max-height: 80vh; overflow: auto; background: white; border-radius: 12px;
+         border: 1px solid #d0d7de; padding: 20px 24px; font-size: 0.9rem; }
+.modal-head { display: flex; justify-content: space-between; align-items: center; }
+.modal-head h2 { margin: 0; font-size: 1.05rem; }
+.modal section { border-top: 1px solid #e5e7eb; margin-top: 14px; padding-top: 10px; }
+.modal h3 { font-size: 0.9rem; margin: 0 0 8px; }
+.modal input { font: inherit; padding: 6px 8px; border: 1px solid #d0d7de; border-radius: 6px; flex: 1; }
+.modal .stack { display: flex; flex-direction: column; gap: 8px; }
+.modal .row { display: flex; gap: 8px; }
+.top .account .quota { font-size: 0.8rem; color: #656d76; }
+.top .account .quota.empty { color: #b42318; }
+.modal .usage { margin: 6px 0; padding-left: 18px; color: #1f2328; }

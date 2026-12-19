@@ -13,17 +13,21 @@
 
 import os
 import sys
-from contextlib import asynccontextmanager
+from contextlib import asynccontextmanager, closing
 from pathlib import Path
 
-from fastapi import FastAPI, HTTPException
+from fastapi import Depends, FastAPI, HTTPException
 from fastapi.middleware.cors import CORSMiddleware
-from fastapi.responses import FileResponse
+from fastapi.responses import FileResponse, RedirectResponse
 from pydantic import BaseModel, Field
 
 ROOT = Path(__file__).resolve().parents[1]
 sys.path[:0] = [str(Path(__file__).resolve().parent), str(ROOT / "rag"), str(ROOT / "ingest"), str(ROOT / "numbers")]
+import access  # noqa: E402
+import auth_api  # noqa: E402
+from auth_api import check_quota, count_usage, current_user  # noqa: E402
 import uploads  # noqa: E402
+import upstream  # noqa: E402
 import compare  # noqa: E402
 import history  # noqa: E402
 from service import Deps, ask, report_summary  # noqa: E402
@@ -35,12 +39,14 @@ STATE: dict = {}
 def build_deps() -> Deps:
     """무거운 것들(임베딩 모델, Milvus, OpenAI 클라이언트)을 한 번만 만든다."""
     from answer import DB_PATH, EMBED_MODEL, missing_docs
+    from index import ensure_collection
     from openai import OpenAI
     from pymilvus import MilvusClient
     from router import load_docs
     from sentence_transformers import SentenceTransformer
 
     milvus = MilvusClient(DB_PATH)
+    ensure_collection(milvus, COLLECTION)  # 새 서버(빈 data/): 컬렉션이 없으면 빈 것을 만든다 (11-4)
     milvus.load_collection(COLLECTION)
     registry = load_docs()
     if missing := missing_docs(milvus, COLLECTION, registry):
@@ -106,6 +112,7 @@ def build_worker():
 async def lifespan(app: FastAPI):
     if STATE.get("deps") is None:  # 테스트는 가짜 Deps를 미리 넣어 둔다
         STATE["deps"] = build_deps()
+        STATE["llm"] = upstream.check_openai(STATE["deps"].llm, STATE["deps"].model)  # 키가 죽었으면 지금 알린다
     if uploads.WORKER["worker"] is None:  # 테스트는 가짜 워커를 미리 넣어 둔다
         uploads.WORKER["worker"] = build_worker()
         uploads.WORKER["on_change"] = refresh_registry
@@ -117,6 +124,8 @@ async def lifespan(app: FastAPI):
 
 
 app = FastAPI(title="Evidence-Based Financial Report Analyst", lifespan=lifespan)
+auth_api.install(app)  # 로그인 API와 Origin 검사 (Phase 11-3). /health와 화면 파일 말고는 모두 로그인이 필요하다
+upstream.install(app)  # OpenAI 오류 -> 503/504와 알아볼 수 있는 문장 (500이 아니라)
 app.include_router(uploads.router)
 app.include_router(compare.router)
 app.include_router(history.router)
@@ -134,31 +143,48 @@ class AskRequest(BaseModel):
 
 @app.get("/health")
 def health():
+    """로그인 없이 보는 서버 상태. llm: 켜질 때 OpenAI 키와 모델을 확인한 결과 (자세한 이유는 서버 로그에만)."""
     deps = STATE["deps"]
-    return {"status": "ok", "collection": deps.collection, "documents": len(deps.registry)}
+    return {"status": "ok", "collection": deps.collection, "documents": len(deps.registry),
+            "llm": STATE.get("llm", "not checked")}
+
+
+def readable(user: dict) -> set[str]:
+    import store
+    with closing(store.connect()) as conn:
+        return access.readable_company_ids(conn, user)
+
+
+def ready_doc(doc_id: str, user: dict) -> dict:
+    """질문에 쓸 수 있는(ready) 문서 중, 이 사용자가 볼 수 있는 것. 남의 문서는 없는 문서와 같다 (404)."""
+    doc = next((d for d in STATE["deps"].registry if d["doc_id"] == doc_id), None)
+    if doc is None or doc.get("company_id") not in readable(user):
+        raise HTTPException(404, f"unknown document: {doc_id}")
+    return doc
 
 
 @app.get("/docs/list")
-def list_docs():
+def list_docs(user: dict = Depends(current_user)):
     from registry import doc_label
+    mine = readable(user)
     return [{"doc_id": d["doc_id"], "label": doc_label(d), "doc_type": d["doc_type"],
-             "fiscal_year": d["fiscal_year"], "company_id": d.get("company_id")} for d in STATE["deps"].registry]
+             "fiscal_year": d["fiscal_year"], "company_id": d.get("company_id")}
+            for d in STATE["deps"].registry if d.get("company_id") in mine]
 
 
 @app.get("/docs/{doc_id}/pdf")
-def get_pdf(doc_id: str):
+def get_pdf(doc_id: str, user: dict = Depends(current_user)):
+    import storage
     from registry import pdf_path
-    doc = next((d for d in STATE["deps"].registry if d["doc_id"] == doc_id), None)
-    if doc is None:
-        raise HTTPException(404, f"unknown document: {doc_id}")
+    doc = ready_doc(doc_id, user)
+    if url := storage.url(doc["file"]):  # S3: 브라우저가 저장소에서 바로 받는다 (서버를 거치지 않는다)
+        return RedirectResponse(url)
     return FileResponse(pdf_path(doc), media_type="application/pdf")
 
 
 @app.get("/reports/{doc_id}/summary")
-def get_summary(doc_id: str):
-    doc = next((d for d in STATE["deps"].registry if d["doc_id"] == doc_id), None)
-    if doc is None:
-        raise HTTPException(404, f"unknown document: {doc_id}")
+def get_summary(doc_id: str, user: dict = Depends(current_user)):
+    doc = ready_doc(doc_id, user)
     if doc["doc_type"] != "10-K":
         raise HTTPException(400, "summaries need financial statements (10-K only)")
     try:
@@ -168,8 +194,19 @@ def get_summary(doc_id: str):
 
 
 @app.post("/ask")
-def post_ask(req: AskRequest):
+def post_ask(req: AskRequest, user: dict = Depends(current_user)):
     # 동기 함수(def)로 둔다: FastAPI가 스레드에서 돌려서, LLM을 기다리는 동안 서버가 멈추지 않는다
+    if req.company_id not in readable(user):
+        raise HTTPException(404, f"unknown folder: {req.company_id}")
+    from relevance import off_topic, refusal
+    blocked, score = off_topic(req.question, STATE["deps"], [req.company_id])
+    if blocked:  # 범위 밖 질문: 라우터도 검색도 LLM도 부르지 않는다. 한도도 쓰지 않는다
+        # 기준값을 다시 잴 때 쓸 수 있게 서버 로그에 남긴다 (진짜 질문이 막혔다면 여기서 보인다)
+        print(f"[off-topic] user {user['id']} company {req.company_id} score {score:.3f}: {req.question[:120]!r}")
+        name = next((d.get("company") for d in STATE["deps"].registry if d.get("company_id") == req.company_id),
+                    req.company_id)
+        raise HTTPException(422, refusal([name], score))
+    check_quota(user, "question")  # LLM을 부르기 전에
     try:
         result = ask(req.question, STATE["deps"], k=req.k, route=req.route, decompose=req.decompose,
                      company=req.company_id)
@@ -178,5 +215,11 @@ def post_ask(req: AskRequest):
 
     except LookupError as e:
         raise HTTPException(404, str(e)) from e
-    result["answer_id"] = history.save("ask", [req.company_id], req.question, result)
+    count_usage(user, "question")  # 답이 나왔을 때만 센다
+    result["answer_id"] = history.save("ask", [req.company_id], req.question, result, user_id=user["id"])
     return result
+
+# 빌드된 화면을 같은 서버가 준다 (Phase 11-1). API 경로가 먼저 등록돼 있어서 /ask 등은 가리지 않는다
+if (dist := os.environ.get("FRONTEND_DIST")) and Path(dist).is_dir():
+    from fastapi.staticfiles import StaticFiles
+    app.mount("/", StaticFiles(directory=dist, html=True), name="frontend")

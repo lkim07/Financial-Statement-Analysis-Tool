@@ -13,13 +13,15 @@ import { useCallback, useEffect, useRef, useState } from "react";
 import type { PointerEvent as ReactPointerEvent } from "react";
 import { AnswerPanel } from "./AnswerPanel";
 import {
-  ApiError, ask, docLabel, getAnswer, isWorking, listAnswers, listCompanies, listCompanyDocs, streamCompare,
+  ApiError, ask, clearAnswers, deleteAnswer, docLabel, getAnswer, getMe, isWorking, listAnswers, listCompanies,
+  listCompanyDocs, streamCompare,
 } from "./api";
-import type { AskResponse, Company, CompareResponse, Doc, SavedAnswer, Source } from "./api";
+import type { AskResponse, Company, CompareResponse, Doc, SavedAnswer, Source, User } from "./api";
 import { ComparePanel } from "./ComparePanel";
 import type { CompareState } from "./ComparePanel";
 import { Dashboard } from "./Dashboard";
 import { Folders } from "./Folders";
+import Settings from "./Settings";
 import { PdfViewer } from "./PdfViewer";
 import "./App.css";
 
@@ -72,7 +74,17 @@ function saved(key: string): string | null {
   }
 }
 
-export default function App() {
+/** user: 로그인한 사용자 (AuthGate가 넘긴다). 로그아웃하면 App이 통째로 사라져서 그 사람의 화면 상태도 같이 사라진다 */
+export default function App({ user, onSignOut, onUserChange }: {
+  user: User;
+  onSignOut: () => void;
+  onUserChange: (user: User) => void; // 이름이나 비밀번호를 바꾼 뒤 (Settings)
+}) {
+  const [settingsOpen, setSettingsOpen] = useState(false);
+  // 질문, 비교, 업로드 뒤에 사용량을 다시 받는다 (오른쪽 위 '오늘 남은 질문')
+  const refreshMe = () => { getMe().then((u) => u && onUserChange(u)).catch(() => { /* 다음에 */ }); };
+  const q = user.usage?.question;
+  const questionsLeft = q && q.limit !== null ? Math.max(0, q.limit - q.used) : null;
   // 새로고침해도 보던 탭으로 (Phase 10-7). 처음 여는 사람은 대시보드
   const [tab, setTabState] = useState<Tab>(() => {
     const t = saved(TAB_KEY);
@@ -230,6 +242,7 @@ export default function App() {
       setAsk(cid, { answer: result, loading: false, savedAt: null,
                     selected: result.sentences.find((s) => s.citations.length)?.citations[0] ?? null });
       loadSaved(cid, false); // 방금 저장된 답이 기록 목록에 생긴다
+      refreshMe();
     } catch (e) {
       if (askSeq.current[cid] === seq) setAsk(cid, { loading: false, error: e instanceof Error ? e.message : String(e) });
     }
@@ -248,6 +261,7 @@ export default function App() {
           setCompare((prev) => ({ ...prev, answer: e.answer, selected: firstSource(e.answer), loading: false,
                                   savedAt: null }));
           loadCompareSaved(false);
+          refreshMe();
         } else if (e.type === "error") {
           setCompare((prev) => ({ ...prev, error: e.message, loading: false }));
         } else {
@@ -287,6 +301,11 @@ export default function App() {
   useEffect(() => {
     if (companyId && !asks[companyId]?.saved) loadSaved(companyId, true);
   }, [companyId, asks, loadSaved]);
+
+  // 기록 지우기: 지운 뒤 목록을 서버에서 다시 받는다. 지금 화면에 보이는 답은 그대로 둔다
+  const removeSaved = (ids: number[], reload: () => void) => {
+    Promise.all(ids.map((id) => deleteAnswer(id).catch(() => { /* 이미 없으면 그만 */ }))).finally(reload);
+  };
 
   const openSaved = async (cid: string, id: number) => {
     try {
@@ -360,6 +379,19 @@ export default function App() {
           <button type="button" className={tab === "ask" ? "active" : ""} onClick={() => setTab("ask")}>Ask</button>
           <button type="button" className={tab === "compare" ? "active" : ""} onClick={() => setTab("compare")}>Compare</button>
         </nav>
+        <div className="account">
+          {questionsLeft !== null && (
+            <span className={`quota${questionsLeft === 0 ? " empty" : ""}`}
+                  title={`Free plan: ${q!.limit} questions a day (Ask and Compare together). Resets at midnight UTC.`}>
+              {questionsLeft} question{questionsLeft === 1 ? "" : "s"} left today
+            </span>
+          )}
+          <button type="button" className="account-name" title="Account settings" onClick={() => { refreshMe(); setSettingsOpen(true); }}>
+            {user.name || user.email}
+          </button>
+          <button type="button" onClick={onSignOut}>Sign out</button>
+        </div>
+        {settingsOpen && <Settings user={user} onChanged={onUserChange} onClose={() => setSettingsOpen(false)} />}
       </header>
       {offline && <p className="offline">Cannot reach the API server. Retrying every few seconds…</p>}
       <div className="toasts" aria-live="polite">
@@ -375,9 +407,9 @@ export default function App() {
       <div className="body" style={{ gridTemplateColumns: sideW ? `${sideW}px 6px 1fr` : "28px 1fr" }}>
       <Folders companies={companies} companyId={companyId} docs={docs} collapsed={!sideW} onToggle={toggleSide}
                onSelect={selectCompany}
-               onChanged={(cid) => { refreshDocs(cid).catch(() => {}); refreshCompanies().catch(() => {}); }}
+               onChanged={(cid) => { refreshDocs(cid).catch(() => {}); refreshCompanies().catch(() => {}); refreshMe(); }}
                onCreated={(c) => { setCompanies((prev) => [...prev, c]); selectCompany(c.company_id); }}
-               onDeleted={() => { refreshCompanies().catch(() => {}); }} movingTo={movingTo} />
+               onDeleted={() => { refreshCompanies().catch(() => {}); }} movingTo={movingTo} isAdmin={user.is_admin} />
       {sideW > 0 && <div
         className="divider side"
         role="separator"
@@ -418,11 +450,16 @@ export default function App() {
                          error={current.error} answer={current.answer} selected={current.selected}
                          saved={current.saved ?? []} savedAt={current.savedAt}
                          onOpenSaved={(id) => companyId && openSaved(companyId, id)}
+                         onDeleteSaved={(ids) => companyId && removeSaved(ids, () => loadSaved(companyId, false))}
+                         onClearSaved={() => companyId && clearAnswers("ask", companyId)
+                           .finally(() => loadSaved(companyId, false))}
                          onAsk={onAsk} onSelect={(id) => companyId && setAsk(companyId, { selected: id })} />
           </div>
           <div hidden={tab !== "compare"} className="panel">
             <ComparePanel companies={companies} state={compare} onAsk={onCompare} onStop={stopCompare}
                           onOpenSaved={openCompareSaved}
+                          onDeleteSaved={(ids) => removeSaved(ids, () => loadCompareSaved(false))}
+                          onClearSaved={() => clearAnswers("compare").finally(() => loadCompareSaved(false))}
                           onSelect={(id) => setCompare((prev) => ({ ...prev, selected: id }))} />
           </div>
         </div>
